@@ -1,0 +1,320 @@
+<body>
+<div id="ctl">
+<div class="desk">
+<div class="win main">
+  <div class="title">VAM Controller <span class="sub" id="ver"></span> <span class="sub">—</span> <span class="sub" id="titleFile">no part loaded</span>
+    <span class="tb"><button title="Help" data-help="about">?</button></span></div>
+  <div class="menubar">
+    <button class="tab cur" data-tab="print">Print</button>
+    <button class="tab" data-tab="cal">Calibrate</button>
+    <button class="tab" data-tab="meter">Power meter</button>
+    <button class="tab" data-tab="holo">HoloVAM</button>
+    <span class="sp"></span>
+    <button class="mlink" data-dlg="dlgLog">Print log…</button>
+    <a class="mlink" href="print.html" title="The previous pages (Print, Calibration, HoloVAM, Power meter)">Classic pages</a>
+  </div>
+  <span id="modeSw" hidden><button id="btnSimple">Simple</button><button id="btnFull">Full</button></span>
+
+  <div class="body">
+    <!-- ===================== LEFT: devices ===================== -->
+    <div class="col">
+      <div class="grp">
+        <div class="lg">Projector <span class="ic no" id="icProj">✗</span><span class="helpers"><button class="sq" data-help="proj">?</button></span></div>
+        <div class="row"><button id="btnHid" class="primary">Connect</button><button id="btnOpen">Open window</button></div>
+        <div class="row">UV LED <button id="btnLedOn">On</button><button id="btnLedOff" class="danger">Off</button></div>
+        <div class="row"><label>Intensity<input type="number" id="ledCur" value="110" min="0" max="255" step="1"></label></div>
+        <div class="row"><span id="projMini" class="hint"></span></div>
+        <div class="row"><button data-dlg="dlgProj">Advanced…</button></div>
+      </div>
+
+      <div class="grp">
+        <div class="lg">Rotation stage <span class="ic no" id="icStage">✗</span><span class="helpers"><button class="sq" data-help="stage">?</button></span></div>
+        <div class="row"><button id="btnSt" class="primary">Connect</button><button id="btnStStop" class="danger">STOP</button></div>
+        <div class="row">Angle <span id="stAngle" class="lcd" style="font-size:13px;min-width:90px">—</span></div>
+        <div class="row"><button data-dlg="dlgStage">Advanced…</button></div>
+      </div>
+
+      <div class="grp">
+        <div class="lg">Power meter <span class="ic no" id="icPm">✗</span><span class="helpers"><button class="sq" data-help="pm">?</button></span></div>
+        <div class="row"><button id="btnPmConn" class="primary">Connect</button><button id="btnPmZero" title="Cover the sensor first">Zero</button></div>
+        <div class="row"><span id="pmMini" class="lcd" style="font-size:13px;min-width:120px">—</span></div>
+        <div class="row"><button data-dlg="dlgPm">Advanced…</button></div>
+      </div>
+    </div>
+
+    <!-- ===================== CENTER ===================== -->
+    <div class="col">
+      <div class="artwrap"><canvas id="art" width="240" height="90"></canvas></div>
+
+      <!-- ---------- PRINT ---------- -->
+      <div class="pane" data-pane="print">
+        <div class="grp">
+          <div class="lg">1 · Part<span class="helpers"><button class="sq" data-help="part">?</button></span></div>
+          <div id="drop">Drop an <b>.stl</b> here or <input type="file" id="fStl" accept=".stl"> &nbsp; Load a sinogram (.npz) <input type="file" id="fNpz" accept=".npz"></div>
+          <fieldset id="fsObj">
+            <label>Up axis<select id="oUp"><option>z</option><option>y</option><option>x</option><option>-z</option><option>-y</option><option>-x</option></select></label>
+            <label>Size<select id="oMode"><option value="height">height (mm)</option><option value="width">width (mm)</option>
+              <option value="auto">real size</option><option value="fit">fill the vial</option><option value="scale">scale factor</option></select></label>
+            <label id="lSizeMm"><input type="number" id="oSizeMm" value="9" step="any" min="0.1"> mm</label>
+            <label id="lScale">× <input type="number" id="oScale" value="1" step="any"></label>
+            <label>Pattern<select id="oFilter"><option value="ramp">ramp (any part)</option><option value="binary">binary mask (solid round parts)</option>
+              <option value="none">none (testing only)</option></select></label>
+            <label>Brightness<select id="oNorm">
+              <option value="p99.5">99.5th percentile</option><option value="p99.9">99.9th percentile</option>
+              <option value="f1">brightest pixel</option><option value="f0.6">0.6 × brightest</option>
+              <option value="f0.4">0.4 × brightest</option><option value="fc">custom…</option></select></label>
+          </fieldset>
+          <div id="willPrint"></div>
+          <div id="patInfo" class="hint"></div>
+          <div class="row">
+            <button id="btnSlice" class="go" disabled>Slice</button>
+            <button id="btnExport" disabled>Download sinogram</button>
+            <button data-dlg="dlgObj">Advanced…</button>
+            <button data-dlg="dlgSino">Sinogram…</button>
+          </div>
+          <div id="objInfo" class="hint"></div>
+          <progress id="prog" max="1" value="0" hidden></progress>
+          <div class="views" style="margin-top:4px">
+            <figure><canvas id="cTop" class="view" width="120" height="120"></canvas><figcaption>top view</figcaption></figure>
+            <figure><canvas id="cSide" class="view" width="120" height="200"></canvas><figcaption>side view</figcaption></figure>
+            <div style="flex:1;min-width:200px"><div id="sDose"></div></div>
+          </div>
+        </div>
+
+        <div class="grp">
+          <div class="lg">2 · Print<span class="helpers"><button class="sq" data-help="print">?</button></span></div>
+          <fieldset id="fsPrint">
+            <label>Exposure time<input type="number" id="pT" value="60" step="any" min="0.5"> s</label>
+            <label>Speed<input type="number" id="pSpeed" value="30" step="any" min="1"> °/s</label>
+            <label><input type="checkbox" id="pDry"> dry run (LED off)</label>
+            <label>Notes<input type="text" id="pNote" style="width:180px"></label>
+          </fieldset>
+          <div class="row">
+            <button id="btnPrint" class="go" disabled>PRINT</button>
+            <button id="btnAbort" class="danger" disabled>ABORT (Esc)</button>
+            <button data-dlg="dlgPrint">Advanced…</button>
+          </div>
+          <div id="big">—</div>
+          <div id="runInfo" class="hint"></div>
+          <div id="pInfo" class="hint"></div>
+        </div>
+      </div>
+
+      <!-- ---------- CALIBRATE ---------- -->
+      <div class="pane" data-pane="cal" hidden>
+        <div class="grp">
+          <div class="lg">Image alignment (vial geometry)<span class="helpers"><button class="sq" data-help="geom">?</button></span></div>
+          <div class="row">
+            <button id="btnGeomShow" class="primary">Project alignment pattern</button>
+            <label>Style<select id="gStyle"><option value="outline">outline</option><option value="band">filled band</option><option value="both">band + outline</option></select></label>
+            <label>Gray<input type="number" id="gGray" value="60" min="1" max="255"></label>
+            <label>Target<select id="gTarget"><option value="912x1140">pattern mode · 912 × 1140</option><option value="1280x800">video mode · 1280 × 800</option></select></label>
+          </div>
+          <div class="hint">Window: <b id="gKey">—</b></div>
+          <fieldset id="fsGeom">
+            <label>Axis column<input type="number" id="gCx" step="1"></label>
+            <label>Vial width (columns)<input type="number" id="gW" step="1" min="10"></label>
+            <label>Top row<input type="number" id="gTop" step="1" min="0"></label>
+            <label>Bottom row<input type="number" id="gBot" step="1" min="1"></label>
+            <label>Vial Ø (mm)<input type="number" id="gD" step="0.01" value="9.5"></label>
+            <label>Odd-row shift<select id="gShift"><option value="0.5">+½ column</option><option value="0">none</option><option value="-0.5">−½ column</option></select></label>
+          </fieldset>
+          <dl class="kv" id="gDerived"></dl>
+          <dl class="kv" id="gSummary" hidden></dl>
+          <p class="hint">Keys (cursor outside the boxes, this tab open): <span class="kbd">←/→</span> axis · <span class="kbd">⇧←/→</span> width · <span class="kbd">↑/↓</span> top · <span class="kbd">⇧↑/↓</span> bottom · <span class="kbd">⌥</span> ×10</p>
+        </div>
+
+        <div class="grp">
+          <div class="lg">Test pattern<span class="helpers"><button class="sq" data-help="tp">?</button></span></div>
+          <fieldset id="fsTp">
+            <label>Shape<select id="tpShape"><option value="full">full field</option><option value="band">vial band</option><option value="rect">rectangle</option></select></label>
+            <label>Gray<input type="number" id="tpGray" value="128" min="0" max="255" step="1"></label>
+            <label>W<input type="number" id="tpW" value="200" min="1" step="1"></label>
+            <label>H<input type="number" id="tpH" value="200" min="1" step="1"></label>
+            <label>x<input type="number" id="tpX" value="0" step="1"></label>
+            <label>y<input type="number" id="tpY" value="0" step="1"></label>
+          </fieldset>
+          <div class="row"><button id="btnTp" class="primary">Show test pattern</button><span id="tpInfo" class="hint"></span></div>
+        </div>
+
+        <div class="grp">
+          <div class="lg">Gray curve (power meter)<span class="helpers"><button class="sq" data-help="gc">?</button></span></div>
+          <fieldset id="fsSweep">
+            <label>Levels<input type="text" id="swLevels" value="0, 16, 32, 64, 96, 128, 160, 192, 224, 255" style="width:230px"></label>
+            <label>Hold<input type="number" id="swHold" value="8" min="1" step="any"> s</label>
+            <label>Black between<input type="number" id="swGap" value="3" min="0.5" step="any"> s</label>
+            <label>Settle<input type="number" id="swSettle" value="2" min="0" step="any"> s</label>
+            <label><input type="checkbox" id="swLed" checked> UV LED on for the sweep</label>
+          </fieldset>
+          <div class="row">
+            <button id="btnSweep" class="go">Start sweep</button><button id="btnSweepStop" class="danger" disabled>Stop</button>
+            <span id="swInfo" class="hint"></span>
+          </div>
+          <div class="row"><button id="btnGcCsv">Download gray curve CSV</button><label><input type="checkbox" id="gcNorm" checked> relative to gray 255</label></div>
+          <canvas id="gcurve" class="chart" style="height:180px"></canvas>
+          <div class="tablewrap" style="max-height:160px;margin-top:4px"><table id="gcTable"><thead></thead><tbody></tbody></table></div>
+        </div>
+        <p class="hint">Timed cure-depth exposures are still on the classic <a href="calibration.html">Calibration</a> page.</p>
+      </div>
+
+      <!-- ---------- POWER METER ---------- -->
+      <div class="pane" data-pane="meter" hidden>
+        <div class="grp">
+          <div class="lg">Reading<span class="helpers"><button class="sq" data-help="pmrec">?</button></span></div>
+          <div class="row" style="gap:10px;align-items:stretch">
+            <div class="lcd" id="mpBig" style="font-size:34px;min-width:260px">—</div>
+            <div class="lcd" id="mpBig2" style="font-size:18px;min-width:180px">—</div>
+          </div>
+          <div class="row">
+            <label>Show<select id="mpWin"><option value="30">30 s</option><option value="120" selected>2 min</option><option value="600">10 min</option><option value="0">all</option></select></label>
+            <label>Units<select id="mpUnits"><option value="mW">mW</option><option value="uW">µW</option><option value="irr">mW/cm²</option></select></label>
+          </div>
+          <canvas id="mpChart" class="chart" style="height:220px"></canvas>
+        </div>
+        <div class="grp">
+          <div class="lg">Recording</div>
+          <div class="row">
+            <button id="mpRec" class="go">Start recording</button>
+            <label>Label<input type="text" id="mpLabel" style="width:160px" placeholder="g128, full white…"></label><button id="mpSetLabel">Set label</button>
+            <span id="mpInfo" class="hint"></span>
+          </div>
+          <div class="row"><button id="mpCsv" class="primary">Download readings CSV</button><button id="mpSumCsv">Per-label CSV</button><button id="mpClear">Clear…</button></div>
+          <div class="tablewrap"><table id="mpSum"><thead></thead><tbody></tbody></table></div>
+          <p class="hint">Every recorded reading also stores what the projector window was showing at that moment (scene, gray, frame, stage angle, LED).</p>
+        </div>
+      </div>
+
+      <!-- ---------- HOLOVAM ---------- -->
+      <div class="pane" data-pane="holo" hidden>
+        <div class="grp">
+          <div class="lg">HoloVAM</div>
+          <p>HoloVAM drives its own DMD and window, so it stays a separate page for now.</p>
+          <div class="row"><a class="btn" href="holovam.html" target="_blank" rel="noopener">Open HoloVAM page</a></div>
+          <p class="hint">Disconnect the projector here first if HoloVAM will use the PRO4500: only one page can hold its USB connection.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===================== RIGHT: status ===================== -->
+    <div class="col">
+      <div class="grp">
+        <div class="lg">Projector monitor</div>
+        <canvas id="mon" width="228" height="285"></canvas>
+        <div id="monInfo" class="hint"></div>
+      </div>
+      <div class="grp">
+        <div class="lg">Power</div>
+        <canvas id="pmChart" class="chart" style="height:110px"></canvas>
+        <div id="pmBig" class="hint"></div><div id="pmBig2" class="hint"></div>
+      </div>
+      <div class="grp">
+        <div class="lg">Messages</div>
+        <div id="msgs" class="sunken"></div>
+      </div>
+      <dl class="kv" id="sStatsMini"></dl>
+    </div>
+  </div>
+
+  <div class="statusbar">
+    <span id="lamp" class="off">—</span>
+    <span id="sbMode">mode —</span>
+    <span id="sbAngle">stage —</span>
+    <span id="sbPower">meter —</span>
+    <span class="grow" id="sbHint">Ready</span>
+  </div>
+</div>
+
+<!-- ===================== floating dialogs ===================== -->
+<div class="win dlg" id="dlgProj" hidden>
+  <div class="title">Projector — advanced<span class="tb"><button data-close>×</button></span></div>
+  <div class="dbody">
+    <div class="row"><button id="btnFs">Fullscreen</button><button id="btnBlack">Force black</button><button id="btnPat">Pattern mode</button><button id="btnVid">Video mode</button></div>
+    <dl class="kv">
+      <dt>Window</dt><dd id="oLink">—</dd>
+      <dt>Output</dt><dd id="oSize">—</dd>
+      <dt>Fullscreen</dt><dd id="oFs">—</dd>
+      <dt>USB</dt><dd id="pUsb">—</dd>
+      <dt>Mode</dt><dd id="pMode">—</dd>
+      <dt>Input</dt><dd id="pIn">—</dd>
+      <dt>LED</dt><dd id="pLed">—</dd>
+    </dl>
+    <p class="hint">Pattern mode: set the LCr 4500 display to 912 × 1140 (System Settings → Displays → Show all resolutions); each frame goes 1:1 to the mirrors with a linear gray response.
+      Video mode: 1280 × 800. Browser zoom 100 % (<span class="kbd">⌘0</span>). If fullscreen is refused, click once inside the projector window.</p>
+  </div>
+</div>
+
+<div class="win dlg" id="dlgStage" hidden>
+  <div class="title">Rotation stage — advanced<span class="tb"><button data-close>×</button></span></div>
+  <div class="dbody">
+    <div class="row"><label>Test speed<input type="number" id="stTestSpeed" value="30" step="any"> °/s</label><button id="btnStRun">Run</button></div>
+    <dl class="kv"><dt>Status</dt><dd id="stStatus">—</dd><dt>Firmware</dt><dd id="stFw">—</dd></dl>
+  </div>
+</div>
+
+<div class="win dlg" id="dlgPm" hidden>
+  <div class="title">Power meter — advanced<span class="tb"><button data-close>×</button></span></div>
+  <div class="dbody">
+    <fieldset id="fsPm">
+      <label>Wavelength<input type="number" id="pmWl" value="405" step="any"> nm</label>
+      <label>Averaging<input type="number" id="pmAvg" value="100" min="1" step="1"></label>
+      <label>Bandwidth<select id="pmBw"><option value="low">low (smooths flicker)</option><option value="high">high</option></select></label>
+      <label>Area<input type="number" id="pmArea" value="0.7088" step="any" min="0.0001"> cm²</label>
+    </fieldset>
+    <div class="row"><button id="btnPmApply">Apply</button><button id="btnPmCsv">All readings CSV</button></div>
+    <dl class="kv"><dt>Meter</dt><dd id="pmIdn">—</dd><dt>Settings</dt><dd id="pmSet">—</dd></dl>
+    <p class="hint">Irradiance = power ÷ area. 0.7088 cm² is the S130C aperture (Ø9.5 mm): only right when the light overfills it evenly.</p>
+  </div>
+</div>
+
+<div class="win dlg" id="dlgObj" hidden>
+  <div class="title">Part — advanced<span class="tb"><button data-close>×</button></span></div>
+  <div class="dbody">
+    <label>Rotate about the up axis<input type="number" id="oRot" value="0" step="any"> °</label><br>
+    <label>Wall margin<input type="number" id="oMargin" value="0.25" step="0.05" min="0"> mm</label><br>
+    <label>Vertical position<select id="oPos"><option value="center">centre of printable height</option><option value="bottom">bottom</option><option value="top">top</option></select></label><br>
+    <label>Angles<input type="number" id="oAngles" value="360" min="8" max="2880" step="1"></label><br>
+    <label>Smoothing before the ramp<select id="oSmooth"><option value="3">3 px (default)</option><option value="5">5 px</option><option value="1">off</option></select></label><br>
+    <label id="lNormC">Custom brightness: 255 at<input type="number" id="oNormC" value="0.5" min="0.05" max="1" step="0.05"> × brightest</label><br>
+    <label>Max gray (gain)<input type="number" id="oGain" value="1" min="0.05" max="1" step="0.05"></label>
+  </div>
+</div>
+
+<div class="win dlg" id="dlgPrint" hidden>
+  <div class="title">Print — advanced<span class="tb"><button data-close>×</button></span></div>
+  <div class="dbody">
+    <label>Direction<select id="pDir"><option value="1">frames follow +angle</option><option value="-1">reversed</option></select></label><br>
+    <label>Mirror across vial<select id="pMirror"><option value="0">no</option><option value="1">yes</option></select></label><br>
+    <label>Angle offset<input type="number" id="pOff" value="0" step="any"> °</label><br>
+    <label>Display lead<input type="number" id="pLead" value="25" step="1"> ms</label>
+    <p class="hint">Direction, mirror and offset match the image to the stage: print an asymmetric test part once; if it comes out mirrored or smeared, flip one. Display lead covers the 1–2 frame delay to the mirrors.</p>
+  </div>
+</div>
+
+<div class="win dlg" id="dlgSino" hidden style="width:560px">
+  <div class="title">Sinogram<span class="tb"><button data-close>×</button></span></div>
+  <div class="dbody">
+    <dl class="kv" id="sStats"></dl>
+    <div id="sPredict" class="hint"></div>
+    <div class="row"><label>Angle<input type="range" id="sK" min="0" max="0" value="0" style="width:180px"></label><span id="sKtxt" class="hint"></span></div>
+    <div class="row"><label>Row<input type="range" id="sRow" min="0" max="0" value="0" style="width:180px"></label><button id="btnStill">Show this frame on the projector</button><button id="btnSpin">Animate</button></div>
+    <div class="views">
+      <figure><canvas id="cFrame" class="view" width="200" height="300"></canvas><figcaption>frame (what the projector shows)</figcaption></figure>
+      <figure><canvas id="cSino" class="view" width="200" height="300"></canvas><figcaption>sinogram at the selected row</figcaption></figure>
+    </div>
+  </div>
+</div>
+
+<div class="win dlg" id="dlgLog" hidden style="width:700px">
+  <div class="title">Print log<span class="tb"><button data-close>×</button></span></div>
+  <div class="dbody">
+    <div class="row"><button id="btnLogCsv" class="primary">Download log CSV</button><button id="btnLastJson" disabled>Last print detail (JSON)</button><button id="btnLogClear">Clear log…</button></div>
+    <div class="tablewrap"><table id="logT"><thead></thead><tbody></tbody></table></div>
+  </div>
+</div>
+
+<div class="win dlg" id="dlgHelp" hidden style="width:420px">
+  <div class="title"><span id="helpTitle">Help</span><span class="tb"><button data-close>×</button></span></div>
+  <div class="dbody"><div id="helpBody"></div><div class="row" style="justify-content:flex-end"><button data-close>OK</button></div></div>
+</div>
+</div>
+</div>

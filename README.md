@@ -1,11 +1,15 @@
-# vam-controller
+# vam
 
 Static web pages for the Zhang Lab VAM printer (Wintech PRO4500 / TI DLPC350 projector, ESP32 + TMC2209 rotation stage).
-No build step: plain HTML + JS, served with GitHub Pages (https://clutch08.github.io/vam-controller/). Chrome or Edge.
+No build step: plain HTML + JS, served with GitHub Pages (https://clutch08.github.io/vam/). Chrome or Edge.
 
 | file | what |
 |---|---|
-| `print.html` | **Print page**: projector window, pattern/video mode, UV LED, stage, vial geometry calibration (live-adjustable alignment pattern), STL → sinogram slicer, sinogram viewer, angle-locked printing, print log |
+| `index.html` | **VAM Controller** (the page to use): projector, stage, power meter, slicing, printing, calibration, gray curve; system check, error reports, Help → Quick start. `?demo=1` = simulated devices (`demo.js`) |
+| `app.html` | redirect to `index.html` (old links) |
+| `pm100.js` | WebUSB driver for the Thorlabs PM100D2 power meter (USBTMC + SCPI) |
+| `demo.js` | simulated meter, projector and stage for demo mode and tests |
+| `print.html` | Classic print page (frozen): projector window, pattern/video mode, UV LED, stage, vial geometry calibration (live-adjustable alignment pattern), STL → sinogram slicer, sinogram viewer, angle-locked printing, print log |
 | `calibration.html` | Gray sweep, cure-depth exposures, manual patterns (editable while projected), run log |
 | `slicer.js` | STL parsing, fit inside the vial cylinder, voxelization on the projector pixel grid, projections + ramp filter on the GPU (WebGL2), `.npz` export/import |
 | `dlpc350.js` | WebHID control of the DLPC350: LED, read-back, video mode, video-port pattern mode (912 × 1140, 8-bit, VSYNC) |
@@ -24,3 +28,7 @@ No build step: plain HTML + JS, served with GitHub Pages (https://clutch08.githu
 - Sinogram `.npz`: `array` float32 `(nR, nTheta, nZ)` in 0..1 (vamtoolbox / `vamcal` layout), `angles` in degrees, `meta` strings
   (`dx_mm`, `dz_mm`, axis column, top row, filter, ...). Loads with `numpy.load`.
 - Projections: parallel beam, no absorption correction; optional Ram-Lak ramp filter with negatives set to 0; scaled so the maximum is 255 × gain.
+
+## Problems
+The controller explains connection problems in plain words and offers **Copy report / Download report**; send it to Carlos (carlosports03@gmail.com).
+Windows: the power meter needs Windows' WinUSB driver (Zadig, once per computer); the page shows the steps when needed.

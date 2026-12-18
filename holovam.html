@@ -944,7 +944,7 @@ if (IS_OUTPUT) runOutput(); else runControl();
    Remove our cached copies, and reload once if a newer version of this page is online. */
 (async () => {
   if (document.documentElement.dataset.view === 'output' || !('caches' in window) || !navigator.serviceWorker || !navigator.serviceWorker.controller) return;
-  const purge = async () => { for (const k of await caches.keys()) { const c = await caches.open(k); for (const r of await c.keys()) if (r.url.includes('/vam-controller/')) await c.delete(r); } };
+  const purge = async () => { for (const k of await caches.keys()) { const c = await caches.open(k); for (const r of await c.keys()) if ((r.url.includes('/vam/') || r.url.includes('/vam-controller/'))) await c.delete(r); } };
   try {
     await purge();
     const txt = await (await fetch(location.pathname + '?swcheck=' + Date.now(), { cache: 'no-store' })).text();

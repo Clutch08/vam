@@ -1,0 +1,15 @@
+# dev/ — test harness for vam-controller (not used by the live pages)
+
+- `mock_usb_init.js` — fake WebUSB PM100D2 (USBTMC + SCPI) injected with Playwright `add_init_script`.
+  `window.__fakeLight = W` sets the power; `window.__followLamp = true` makes the power follow the gray named in
+  `#monInfo` (app.html) or `#lamp` (calibration.html): 1 µW dark + 3 mW × (gray/255)^1.6.
+- `test_app.py` — headless test of app.html: dialogs, help, meter connect, STL slice (24 angles), projector window,
+  still frame + monitor, power-meter recording CSV, gray sweep + CSV. Expects a local server on :8766 serving the repo (the controller is index.html)
+  and STLs in `testdata/` (copy `test_tube_2.stl` from `vam-calibration/data/parts/`). Uses /usr/bin/google-chrome.
+- `test_meter.py`, `test_cal.py` — same for meter.html and calibration.html.
+- `build_app.py` + `app_parts/` — how app.html v0.1 was first generated from print.html's script (head/body/app.js).
+  **app.html is now the source of truth: edit it directly.** Do not re-run the build (print.html is frozen).
+- `test_robust.py` — app.html v0.2 robustness: demo mode (`../demo.js` = fake WebUSB meter, WebHID projector, Web Serial stage),
+  every simulated failure and its explanation, Copy/Download report contents, system check (Windows-like projector screen
+  1920×1080 at 125 %), unplug/replug, sleep/wake, page errors, and a browser without USB APIs. 56 checks, ~2 min.
+  `demo.js` is also the fake projector and stage the older tests lacked.

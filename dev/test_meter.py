@@ -1,0 +1,35 @@
+import asyncio
+from playwright.async_api import async_playwright
+async def main():
+    async with async_playwright() as p:
+        b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", headless=True)
+        ctx = await b.new_context(viewport={"width":1400,"height":1100}, accept_downloads=True)
+        await ctx.add_init_script(path="/home/claude/mock_usb_init.js")
+        pg = await ctx.new_page(); errs=[]
+        pg.on("pageerror", lambda e: errs.append(str(e)))
+        pg.on("console", lambda m: errs.append("console:"+m.text) if m.type=="error" else None)
+        await pg.goto("http://localhost:8766/meter.html"); await pg.wait_for_timeout(500)
+        print("lamp:", await pg.inner_text("#lamp"))
+        await pg.click("#btnConn"); await pg.wait_for_timeout(1500)
+        print("idn:", await pg.inner_text("#idn"), "| set:", await pg.inner_text("#set"), "| rate:", await pg.inner_text("#rate"))
+        print("big:", await pg.inner_text("#big"), await pg.inner_text("#big2"))
+        await pg.click("#btnRec"); await pg.fill("#label", "g0"); await pg.press("#label", "Enter")
+        await pg.evaluate("window.__fakeLight = 1e-5"); await pg.wait_for_timeout(1500)
+        await pg.fill("#label", "g128"); await pg.press("#label", "Enter"); await pg.evaluate("window.__fakeLight = 1.5e-3"); await pg.wait_for_timeout(1500)
+        await pg.fill("#label", "g255"); await pg.press("#label", "Enter"); await pg.evaluate("window.__fakeLight = 3.2e-3"); await pg.wait_for_timeout(1500)
+        await pg.click("#btnZero"); await pg.wait_for_timeout(2500)
+        print("msgs:", (await pg.inner_text("#msgs")).replace("\n"," | "))
+        await pg.select_option("#units", "irr"); await pg.wait_for_timeout(600)
+        await pg.click("#btnRec"); await pg.wait_for_timeout(2200)
+        print("recInfo:", await pg.inner_text("#recInfo"))
+        print("summary:", (await pg.inner_text("#sumT")).replace("\n"," | "))
+        async with pg.expect_download() as di: await pg.click("#btnCsv")
+        d = await di.value; await d.save_as("/tmp/m.csv"); print(open("/tmp/m.csv").read().splitlines()[:3])
+        async with pg.expect_download() as di: await pg.click("#btnSumCsv")
+        d = await di.value; await d.save_as("/tmp/ms.csv"); print(open("/tmp/ms.csv").read())
+        await pg.screenshot(path="/tmp/meter.png", full_page=True)
+        # reload: autosaved rows + autoConnect
+        await pg.reload(); await pg.wait_for_timeout(1500)
+        print("after reload:", await pg.inner_text("#recInfo"), "|", await pg.inner_text("#lamp"), "|", (await pg.inner_text("#msgs")).replace("\n"," | "))
+        print("ERR", errs); await b.close()
+asyncio.run(main())

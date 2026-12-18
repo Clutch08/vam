@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VAM Controller</title>
+<script>
+  if (new URLSearchParams(location.search).get('view') === 'output') {
+    document.documentElement.dataset.view = 'output';
+    document.documentElement.style.background = '#000';
+  }
+</script>
+<style>
+  /* ---------- projector (output) window: canvas only ---------- */
+  html[data-view=output], html[data-view=output] body { margin:0; padding:0; background:#000; overflow:hidden; cursor:none; width:100%; height:100%; user-select:none; }
+  html[data-view=output] #ctl { display:none !important; }
+  html[data-view=output] canvas#out { display:block; position:fixed; left:0; top:0; width:100vw; height:100vh; image-rendering:pixelated; }
+
+  /* ---------- Windows 95 look ---------- */
+  :root { --face:#c0c0c0; --hi:#ffffff; --lite:#dfdfdf; --shade:#808080; --dark:#000000; --navy:#000080; --desk:#008080;
+          --ok:#006400; --warn:#7a5a00; --err:#a00000; --acc:#000080; --mut:#404040; --line:#808080; }
+  html:not([data-view=output]), html:not([data-view=output]) body { margin:0; height:100%; }
+  html:not([data-view=output]) body { background:var(--desk); color:#000; font:12px/1.35 Tahoma, "MS Sans Serif", "Microsoft Sans Serif", Geneva, Verdana, sans-serif; overflow:hidden; }
+  [hidden] { display:none !important; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .err { color:var(--err); }
+  .win { background:var(--face); border:2px solid; border-color:var(--lite) var(--dark) var(--dark) var(--lite); box-shadow:inset -1px -1px var(--shade), inset 1px 1px var(--hi); }
+  .title { background:var(--navy); color:#fff; font-weight:bold; padding:3px 4px 3px 6px; display:flex; align-items:center; gap:6px; user-select:none; }
+  .title .tb { margin-left:auto; display:flex; gap:2px; }
+  .title .tb button { width:18px; height:16px; padding:0; font:bold 11px/1 Tahoma, sans-serif; min-width:0; }
+  .title .sub { font-weight:normal; opacity:.85; }
+  .desk { position:absolute; inset:6px; display:flex; flex-direction:column; }
+  .main { flex:1; display:flex; flex-direction:column; min-height:0; }
+  .menubar { display:flex; align-items:stretch; gap:2px; padding:3px 4px 0; border-bottom:1px solid var(--shade); box-shadow:0 1px var(--hi); }
+  .menubar .tab { border:2px solid; border-color:var(--hi) var(--dark) transparent var(--hi); border-bottom:0; box-shadow:inset -1px 0 var(--shade); background:var(--face); padding:4px 14px 3px; margin-bottom:-1px; font:inherit; cursor:pointer; position:relative; top:2px; }
+  .menubar .tab.cur { top:0; padding-bottom:5px; font-weight:bold; z-index:1; }
+  .menubar .sp { flex:1; }
+  .menubar .mlink { align-self:center; padding:2px 8px; font:inherit; background:none; border:0; cursor:pointer; text-decoration:underline; color:#000; }
+  .body { flex:1; display:grid; grid-template-columns:270px minmax(0, 1fr) 300px; gap:6px; padding:6px; min-height:0; }
+  .col { overflow:auto; min-height:0; padding-right:2px; }
+  @media (max-width: 1200px) { .body { grid-template-columns:230px minmax(0, 1fr) 240px; } }
+  @media (max-width: 900px) { html:not([data-view=output]) body { overflow:auto; } .desk { position:static; min-height:100vh; } .body { grid-template-columns:1fr; } }
+  .grp { border:1px solid var(--shade); box-shadow:1px 1px var(--hi), inset 1px 1px var(--hi); padding:12px 8px 8px; margin:10px 2px 6px; position:relative; }
+  .grp > .lg { position:absolute; top:-8px; left:8px; background:var(--face); padding:0 4px; display:flex; align-items:center; gap:6px; }
+  .grp > .lg .helpers { display:inline-flex; gap:2px; }
+  .ic { font-weight:bold; font-family:Tahoma, sans-serif; } .ic.yes { color:var(--ok); } .ic.no { color:var(--err); }
+  button, .btn { background:var(--face); color:#000; font:inherit; border:2px solid; border-color:var(--hi) var(--dark) var(--dark) var(--hi); box-shadow:inset -1px -1px var(--shade), inset 1px 1px var(--lite);
+    padding:3px 10px; min-width:28px; cursor:pointer; border-radius:0; }
+  button:active:not(:disabled), button.on { border-color:var(--dark) var(--hi) var(--hi) var(--dark); box-shadow:inset 1px 1px var(--shade); }
+  button:focus-visible { outline:1px dotted #000; outline-offset:-5px; }
+  button:disabled { color:var(--shade); text-shadow:1px 1px var(--hi); cursor:default; }
+  button.go, button.primary { font-weight:bold; }
+  button.go { padding:5px 18px; }
+  button.danger { font-weight:bold; color:var(--err); }
+  button.danger:disabled { color:var(--shade); }
+  button.sq { min-width:0; width:22px; padding:1px 0; font-weight:bold; }
+  input[type=text], input[type=number], select { background:#fff; color:#000; font:inherit; border:2px solid; border-color:var(--shade) var(--hi) var(--hi) var(--shade); box-shadow:inset 1px 1px var(--dark); padding:2px 4px; border-radius:0; }
+  input[type=number] { width:62px; }
+  select { padding:1px 2px; }
+  input:disabled, select:disabled { background:var(--face); color:var(--shade); }
+  input[type=range] { accent-color:var(--navy); }
+  fieldset.plain, fieldset { border:0; padding:0; margin:0; min-width:0; }
+  label { display:inline-flex; align-items:center; gap:4px; margin:2px 8px 3px 0; white-space:nowrap; }
+  .row { display:flex; flex-wrap:wrap; gap:4px 6px; align-items:center; margin:3px 0; }
+  .hint { color:var(--mut); font-size:11px; margin:4px 0 0; }
+  dl.kv { display:grid; grid-template-columns:auto 1fr; gap:2px 8px; margin:4px 0 0; font-size:11px; }
+  dl.kv dt { color:var(--mut); } dl.kv dd { margin:0; font-family:"Lucida Console", Monaco, monospace; word-break:break-word; }
+  .sunken { background:#fff; border:2px solid; border-color:var(--shade) var(--hi) var(--hi) var(--shade); box-shadow:inset 1px 1px var(--dark); }
+  .lcd { background:#000; color:#7fffd4; font:bold 16px/1.2 "Lucida Console", Monaco, monospace; padding:3px 6px; border:2px solid; border-color:var(--shade) var(--hi) var(--hi) var(--shade); }
+  canvas.view { background:#000; border:2px solid; border-color:var(--shade) var(--hi) var(--hi) var(--shade); image-rendering:pixelated; display:block; }
+  canvas.chart { width:100%; height:130px; display:block; background:#000; border:2px solid; border-color:var(--shade) var(--hi) var(--hi) var(--shade); }
+  #art { width:min(100%, 600px); height:auto; display:block; margin:0 auto; image-rendering:pixelated; }
+  .artwrap { background:#0b1a24; }
+  #cTop { width:130px; height:130px; } #cSide { width:auto; height:200px; }
+  .artwrap { padding:0; border:2px solid; border-color:var(--shade) var(--hi) var(--hi) var(--shade); }
+  #mon { width:100%; image-rendering:pixelated; display:block; background:#000; }
+  #msgs { height:150px; overflow:auto; padding:3px 4px; font-size:11px; }
+  #msgs div { margin:1px 0 3px; }
+  #big { font:bold 34px/1.1 "Lucida Console", Monaco, monospace; }
+  #drop { border:1px dashed var(--shade); padding:6px; margin-bottom:4px; }
+  #drop.over { background:#fff; }
+  .views { display:flex; gap:8px; flex-wrap:wrap; align-items:flex-start; }
+  .views figure { margin:0; } .views figcaption { color:var(--mut); font-size:11px; margin-top:2px; }
+  progress { width:100%; height:12px; }
+  table { border-collapse:collapse; width:100%; font-size:11px; background:#fff; }
+  th, td { border-bottom:1px solid #d0d0d0; padding:2px 5px; text-align:left; white-space:nowrap; }
+  th { background:var(--face); font-weight:normal; border:1px solid; border-color:var(--hi) var(--shade) var(--shade) var(--hi); position:sticky; top:0; }
+  .tablewrap { max-height:220px; overflow:auto; }
+  .statusbar { display:flex; gap:3px; padding:3px 2px 1px; }
+  .statusbar > span { border:1px solid; border-color:var(--shade) var(--hi) var(--hi) var(--shade); padding:1px 6px; white-space:nowrap; }
+  .statusbar > span.grow { flex:1; overflow:hidden; text-overflow:ellipsis; }
+  #lamp.on { color:#fff; background:var(--err); }
+  .pane[hidden] { display:none; }
+  /* floating dialogs */
+  .dlg { position:fixed; z-index:50; min-width:300px; max-width:720px; max-height:80vh; display:flex; flex-direction:column; }
+  .dlg .title { cursor:move; }
+  .dlg .dbody { padding:8px 10px; overflow:auto; }
+  .kbd { font-family:"Lucida Console", monospace; border:1px solid var(--shade); padding:0 3px; font-size:10px; background:#fff; }
+  code { font-family:"Lucida Console", Monaco, monospace; }
+  a { color:var(--navy); }
+  .note { background:#ffffe1; border:1px solid #000; padding:4px 6px; font-size:11px; }
+</style>
+</head>

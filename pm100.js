@@ -1,4 +1,4 @@
-/* pm100.js — Thorlabs PM100D2 / PM100D / PM100A / PM100USB power meter over WebUSB (USBTMC + SCPI),
+/* pm100.js v1.2 — Thorlabs PM100D2 / PM100D / PM100A / PM100USB power meter over WebUSB (USBTMC + SCPI),
    plus a small live chart. Chrome/Edge only (WebUSB). One tab at a time can hold the meter.
 
    const pm = new VamPM100();
@@ -15,6 +15,7 @@
   const S130C_AREA_CM2 = Math.PI * 0.475 * 0.475;   // 9.5 mm aperture
 
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const hex4 = (v) => (v ?? 0).toString(16).padStart(4, '0');
   const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what}: no reply in ${ms} ms`)), ms))]);
 
   class VamPM100 extends EventTarget {
@@ -42,20 +43,24 @@
     async autoConnect() {
       if (!VamPM100.supported) return false;
       const devs = (await navigator.usb.getDevices()).filter(d => d.vendorId === THORLABS_VID);
-      for (const d of devs) { try { await this._open(d); return true; } catch (e) { this.lastError = e.message; } }
+      this.lastErr = null;
+      for (const d of devs) { try { await this._open(d); return true; } catch (e) { this.lastError = e.message; this.lastErr = e; } }
       return false;
     }
     async _open(dev) {
-      await dev.open();
-      if (!dev.configuration) await dev.selectConfiguration(1);
+      // Errors keep the browser's own name (SecurityError, NetworkError…) and say which step failed (err.step),
+      // so the page can tell a Windows driver problem from a meter held by another program.
+      const tag = (e, step) => { try { e.step = step; e.usbDevice = `${hex4(dev.vendorId)}:${hex4(dev.productId)} ${dev.productName || ''}`.trim(); } catch (_) {} return e; };
+      try { await dev.open(); } catch (e) { throw tag(e, 'open'); }
+      try { if (!dev.configuration) await dev.selectConfiguration(1); } catch (e) { await dev.close().catch(() => {}); throw tag(e, 'configure'); }
       let found = null;
       for (const itf of dev.configuration.interfaces) {
         for (const alt of itf.alternates) if (alt.interfaceClass === 0xFE && alt.interfaceSubclass === 0x03) { found = { itf, alt }; break; }
         if (found) break;
       }
-      if (!found) { await dev.close(); throw new Error('no USBTMC interface on this Thorlabs device (firmware-update mode?)'); }
+      if (!found) { await dev.close(); throw tag(new Error('no USBTMC interface on this Thorlabs device (firmware-update mode?)'), 'interface'); }
       try { await dev.claimInterface(found.itf.interfaceNumber); }
-      catch (e) { await dev.close().catch(() => {}); throw new Error('could not claim the meter: another tab or program (Thorlabs app, pm100_logger.py) is using it'); }
+      catch (e) { await dev.close().catch(() => {}); throw tag(e, 'claim'); }
       if (found.alt.alternateSetting) await dev.selectAlternateInterface(found.itf.interfaceNumber, found.alt.alternateSetting);
       const out = found.alt.endpoints.find(e => e.direction === 'out' && e.type === 'bulk');
       const inn = found.alt.endpoints.find(e => e.direction === 'in' && e.type === 'bulk');
@@ -63,7 +68,8 @@
       this.tag = 0;
       try { await withTimeout(this._clearBuffers(), 1500, 'clear'); } catch (_) {}
       await this._remoteEnable();
-      this.idn = await this.query('*IDN?');
+      try { this.idn = await this.query('*IDN?'); }
+      catch (e) { try { await dev.releaseInterface(this.intf); } catch (_) {} try { await dev.close(); } catch (_) {} this.dev = null; throw tag(e, 'first query'); }
       try { this.sensor = await this.query('SYST:SENS:IDN?'); } catch (_) { this.sensor = '?'; }
       this._status('connected');
     }
@@ -96,9 +102,11 @@
     }
     async disconnect() {
       this.running = false;
-      await this.chain.catch(() => {});
+      // wait for the command in progress, but not for a reply that never comes (sleep, unplug, frozen meter)
+      const drained = await Promise.race([this.chain.then(() => true, () => true), sleep(2500).then(() => false)]);
+      if (!drained) this.chain = Promise.resolve();
       if (this.dev) {
-        await this._remoteEnable(false);   // console front panel back to local
+        await withTimeout(this._remoteEnable(false), 1000, 'local').catch(() => {});   // console front panel back to local
         try { await this.dev.releaseInterface(this.intf); } catch (_) {} try { await this.dev.close(); } catch (_) {} }
       this.dev = null; this._status('disconnected');
     }
