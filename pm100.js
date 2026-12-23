@@ -1,4 +1,4 @@
-/* pm100.js v1.2 — Thorlabs PM100D2 / PM100D / PM100A / PM100USB power meter over WebUSB (USBTMC + SCPI),
+/* pm100.js v1.3 — Thorlabs PM100D2 / PM100D / PM100A / PM100USB power meter over WebUSB (USBTMC + SCPI),
    plus a small live chart. Chrome/Edge only (WebUSB). One tab at a time can hold the meter.
 
    const pm = new VamPM100();
@@ -257,22 +257,26 @@
       let lo = Infinity, hi = -Infinity;
       for (let i = i0; i < this.y.length; i++) { const v = this.y[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
       if (!isFinite(lo)) { lo = 0; hi = 1; }
+      // small powers: show µW or nW instead of 0.000805 mW
+      let k = 1, unit = this.opts.yLabel; const big = Math.max(Math.abs(lo), Math.abs(hi)), U = ['mW', 'µW', 'nW'];
+      if (isFinite(big) && big > 0 && i0 < this.y.length) for (let u = U.indexOf(unit); u >= 0 && u < 2 && big * k < 0.1; u++) { k *= 1e3; unit = U[u + 1]; }
       const pad = Math.max((hi - lo) * 0.1, Math.abs(hi) * 0.01, 1e-9); lo -= pad; hi += pad;
       const span = Math.max(win > 0 ? win : tEnd - tStart, 1e-6);
       const X = (t) => L + (t - tStart) / span * (W - L - R), Y = (v) => T + (hi - v) / (hi - lo) * (H - T - B);
       ctx.font = `${11 * dpr}px ui-monospace, Menlo, monospace`; ctx.fillStyle = fg; ctx.strokeStyle = line; ctx.lineWidth = 1;
       // grid + y ticks
       const nice = (x) => { const e = Math.pow(10, Math.floor(Math.log10(x))), m = x / e; return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * e; };
-      const step = nice((hi - lo) / 5), dig = Math.max(0, -Math.floor(Math.log10(step)));
+      const step = nice((hi - lo) * k / 5) / k, dig = Math.max(0, -Math.floor(Math.log10(step * k) + 1e-9));
       ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
       for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
-        const y = Y(v); ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(W - R, y); ctx.stroke(); ctx.fillText(v.toFixed(dig), L - 6 * dpr, y);
+        const y = Y(v); ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(W - R, y); ctx.stroke(); ctx.fillText((v * k).toFixed(dig), L - 6 * dpr, y);
         if (this.opts.y2) { ctx.textAlign = 'left'; ctx.fillText(this.opts.y2.f(v).toFixed(this.opts.y2.dig ?? dig), W - R + 6 * dpr, y); ctx.textAlign = 'right'; }
       }
       // x ticks
-      const xs = nice(span / 6); ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      let xs = nice(span / 6); while (xs / span * (W - L - R) < 52 * dpr) xs = nice(xs * 2.1);   // labels must not overlap
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
       for (let t = Math.ceil(tStart / xs) * xs; t <= tStart + span; t += xs) ctx.fillText(`${+t.toFixed(1)} s`, X(t), H - B + 6 * dpr);
-      ctx.save(); ctx.translate(12 * dpr, (T + H - B) / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'center'; ctx.fillText(this.opts.yLabel, 0, 0); ctx.restore();
+      ctx.save(); ctx.translate(12 * dpr, (T + H - B) / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'center'; ctx.fillText(unit, 0, 0); ctx.restore();
       if (this.opts.y2) { ctx.save(); ctx.translate(W - 10 * dpr, (T + H - B) / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'center'; ctx.fillText(this.opts.y2.label, 0, 0); ctx.restore(); }
       // label marks
       ctx.textAlign = 'left'; ctx.textBaseline = 'top';

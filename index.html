@@ -727,10 +727,10 @@
 <script src="stage.js?v=2.1"></script>
 <script src="dlpc350.js?v=1"></script>
 <script src="slicer.js?v=0.4"></script>
-<script src="pm100.js?v=1.2"></script>
+<script src="pm100.js?v=1.3"></script>
 <script>
 'use strict';
-const VERSION = 'VAM Controller v0.2';
+const VERSION = 'VAM Controller v0.3';
 const IS_OUTPUT = document.documentElement.dataset.view === 'output';
 const absNow = () => performance.timeOrigin + performance.now();
 
@@ -738,6 +738,19 @@ const absNow = () => performance.timeOrigin + performance.now();
    PROJECTOR (OUTPUT) WINDOW: canvas only. Draws alignment patterns, still frames,
    and angle-locked sinogram frames chosen from the stage position at every vsync.
    ===================================================================== */
+/* Timers that keep time in the background. Chrome slows ordinary timers of a hidden or covered window to one per second,
+   and after 5 minutes to one per minute; timers inside a worker are not slowed. */
+const bg = (() => {
+  let w = null, id = 0; const cb = new Map();
+  try {
+    w = new Worker(URL.createObjectURL(new Blob(['onmessage=e=>setTimeout(()=>postMessage(e.data[0]),e.data[1])'], { type: 'text/javascript' })));
+    w.onmessage = (e) => { const f = cb.get(e.data); cb.delete(e.data); if (f) f(); };
+    w.onerror = () => { w = null; for (const f of cb.values()) f(); cb.clear(); };
+  } catch (_) { w = null; }
+  const after = (ms, f) => { if (!w) return void setTimeout(f, ms); cb.set(++id, f); w.postMessage([id, ms]); };
+  return { sleep: ms => new Promise(r => after(ms, r)), every: (ms, f) => { const go = () => { try { f(); } finally { after(ms, go); } }; after(ms, go); } };
+})();
+
 function runOutput() {
   document.getElementById('ctl').remove();
   document.title = 'VAM output';
@@ -765,10 +778,10 @@ function runOutput() {
       ctx.fillRect(L - lw + 1, g.top, lw, g.bot - g.top + 1);          // inner walls (line just outside the band)
       ctx.fillRect(R, g.top, lw, g.bot - g.top + 1);
       ctx.fillRect(L, g.top, R - L + 1, 1); ctx.fillRect(L, g.bot, R - L + 1, 1);   // printable height
-      for (let y = g.top; y <= g.bot; y += 8) ctx.fillRect(Math.round(g.cx), y, 1, 4);   // dashed axis
+      for (let y = g.top; y <= g.bot; y += 8) ctx.fillRect(Math.round(g.cx), y, 1, Math.min(4, g.bot - y + 1));   // dashed axis
     } else {
       ctx.fillStyle = 'rgb(0,0,0)';
-      for (let y = g.top; y <= g.bot; y += 8) ctx.fillRect(Math.round(g.cx), y, 1, 4);
+      for (let y = g.top; y <= g.bot; y += 8) ctx.fillRect(Math.round(g.cx), y, 1, Math.min(4, g.bot - y + 1));
     }
   }
   function ensureImg() {
@@ -835,8 +848,9 @@ function runOutput() {
       maxGapMs: j.maxGap, lateFrames: j.late, rec: new Float64Array(j.rec) });
   }
 
-  function setSize(w, h) {
-    if (w === W && h === H) return;
+  let sim = false;                 // demo: the canvas has the simulated screen's pixels, shrunk to fit this window
+  function setSize(w, h, fromSim = false) {
+    if ((sim && !fromSim) || (w === W && h === H)) return;
     W = w; H = h; cv.width = W; cv.height = H; ctx.imageSmoothingEnabled = false; paint(); sendState();
   }
   try {
@@ -888,10 +902,11 @@ function runOutput() {
         break;
       case 'abort': if (job) finish('aborted'); else { scene = { kind: 'black' }; paint(); } break;
       case 'fullscreen': goFs().then(() => setTimeout(() => post({ type: 'fsResult', ok: !!document.fullscreenElement }), 200)); break;
+      case 'sim': sim = true; cv.style.objectFit = 'contain'; setSize(m.w, m.h, true); break;
       case 'ping': sendState(); break;
     }
   });
-  setInterval(sendState, 500);
+  bg.every(500, sendState);        // not setInterval: a covered window must not look closed to the controller
   sendState();
 }
 
@@ -964,14 +979,15 @@ function runControl() {
   $('btnFull').addEventListener('click', () => setSimple(false));
 
   // ---------------- output window ----------------
-  let out = null, ost = null, lastSeen = 0, sinoPushPending = false;
+  let out = null, ost = null, lastSeen = 0, sinoPushPending = false, sweep = null;
+  const stopSweep = (why) => { if (sweep && !sweep.abort) { sweep.abort = true; sweep.why = why; } };
   // MON mirrors what the projector window is told to draw (app.html: monitor, pixel art, power-meter tags)
   const MON = { scene: { kind: 'black' }, x0: 0, y0: 0, mirror: false };
   function monNote(m) {
     switch (m.type) {
       case 'black': case 'abort': MON.scene = { kind: 'black' }; break;
       case 'geom': MON.scene = { kind: 'geom', g: m.g }; break;
-      case 'pattern': MON.scene = { kind: 'pattern', gray: m.gray, rect: m.rect }; break;
+      case 'pattern': MON.scene = { kind: 'pattern', gray: m.gray, rect: m.rect, name: m.name }; break;
       case 'still': MON.scene = { kind: 'still', k: m.k }; break;
       case 'print': MON.scene = { kind: 'print', dir: m.dir, offset: m.offset, ang0: m.ang0 }; MON.mirror = !!m.mirror; break;
       case 'sino': MON.x0 = m.x0; MON.y0 = m.y0; MON.mirror = !!m.mirror; break;
@@ -988,15 +1004,28 @@ function runControl() {
     if (m.type === 'state') {
       const st = DEMO ? Object.assign({}, m, { W: VamDemo.screen.w, H: VamDemo.screen.h, dpr: VamDemo.screen.dpr, fs: VamDemo.screen.fs }) : m;
       const keyChanged = !ost || ost.W !== st.W || ost.H !== st.H; ost = st;
+      if (DEMO && (m.W !== st.W || m.H !== st.H)) send({ type: 'sim', w: st.W, h: st.H });
+      // The window can lose its picture (reloaded, opened again) or keep an old one (this page reloaded): make it show what the monitor says.
+      const s = MON.scene;
+      if (!m.printing && (!running || sweep) && s.kind !== 'print' && m.scene !== s.kind && (s.kind !== 'still' || m.hasSino)) send(Object.assign({}, s, { type: s.kind }));
+      if (keyChanged) { tpUpdate(); if (!running) setTimeout(() => { if (!running) refreshProj(); }, 1500); }     // the projector's input changed too
       if (keyChanged) pushSinoToOutput(); else if (sino && !m.hasSino && !sinoPushPending) pushSinoToOutput();
       renderHw();
     }
-    else if (m.type === 'fsResult' && !m.ok) msg('warn', 'Chrome refused fullscreen without a click in that window: click once inside the projector window.');
+    else if (m.type === 'fsResult' && !m.ok && !DEMO) msg('warn', 'Chrome refused fullscreen without a click in that window: click once inside the projector window.');
     else if (m.type === 'printOn') { if (printWait) printWait.onOn(m); }
     else if (m.type === 'printDone') { if (printWait) printWait.done(m); }
     else if (m.type === 'sinoOk') { sinoPushPending = false; renderHw(); }
   });
-  setInterval(renderHw, 500);
+  setInterval(() => { if (out && out.closed) outClosed(); renderHw(); }, 500);
+  const tpOff = () => { tpShown = false; $('btnTp').textContent = 'Show test pattern'; $('btnTp').classList.remove('on'); };
+  function outClosed() {
+    out = null; ost = null; MON.scene = { kind: 'black' };
+    geomShown = false; renderGeomBtn(); tpOff();
+    const uv = proj && proj.led && proj.led.uv;
+    msg('warn', 'Projector window closed.' + (uv ? ' The UV LED is still on and shines through whatever is on the projector screen: press Off.' : ''));
+  }
+  const needWindow = () => { if (linked()) return true; msg('warn', 'Nothing is projected: open the projector window first (Projector box → Open window).'); return false; };
 
   $('btnOpen').addEventListener('click', async () => {
     let feat = 'popup,width=912,height=700';
@@ -1021,6 +1050,7 @@ function runControl() {
     try { out.postMessage({ __vam: 1, type: 'fullscreen' }, { targetOrigin: '*', delegate: 'fullscreen' }); } catch (_) { send({ type: 'fullscreen' }); }
   });
   $('btnBlack').addEventListener('click', () => {
+    stopSweep('Force black was pressed');
     geomShown = false; renderGeomBtn();
     if (tpShown) { tpShown = false; $('btnTp').textContent = 'Show test pattern'; $('btnTp').classList.remove('on'); }
     send({ type: 'black' });
@@ -1033,26 +1063,39 @@ function runControl() {
     if (!proj || !proj.connected) return;
     try { inputSig = await proj.inputSignal(); } catch (_) { inputSig = null; }
     try { await proj.readMode(); await proj.readLed(); } catch (_) {}
-    renderHw();
+    projNote(); renderHw();
+  }
+  // the line under the Projector buttons always shows the mode the projector reports now
+  function projNote() {
+    if (!proj || !proj.connected || !proj.mode) return;
+    const i = inputSig, bad = proj.mode === 'pattern' && i && i.width && (i.width !== 912 || i.height !== 1140);
+    if (bad) return note('proj', 'meh', `Pattern mode needs a 912 × 1140 screen; the projector now gets ${i.width} × ${i.height}. Change the resolution or use video mode.`);
+    note('proj', 'good', `✓ PRO4500 · ${proj.mode} mode`);
+    if (proj.mode === 'video') {
+      const a = document.createElement('a'); a.textContent = 'Switch to pattern mode'; a.style.display = 'block';
+      a.addEventListener('click', () => $('btnPat').click()); $('projNote').appendChild(a);
+    }
   }
   if (proj) {
-    proj.addEventListener('led', renderHw); proj.addEventListener('mode', renderHw); proj.addEventListener('status', renderHw);
+    proj.addEventListener('led', renderHw); proj.addEventListener('mode', () => { if (!busy.proj) projNote(); renderHw(); }); proj.addEventListener('status', renderHw);
   }
   $('btnHid').addEventListener('click', () => connectProj(true));
   $('btnPat').addEventListener('click', async () => {
-    try { msg('', 'Setting pattern mode…'); const r = await proj.setPatternMode(); msg('ok', `Pattern mode running (exposure = frame period ${r.periodUs} µs, input ${r.input.width}×${r.input.height} @ ${r.input.vfreqHz} Hz).`); }
+    try { msg('', 'Setting pattern mode…'); note('proj', 'busy', 'Switching to pattern mode…'); const r = await proj.setPatternMode(); msg('ok', `Pattern mode running (exposure = frame period ${r.periodUs} µs, input ${r.input.width}×${r.input.height} @ ${r.input.vfreqHz} Hz).`); }
     catch (e) { const p = explain('proj', e, 'pattern'); p.action = 'Pattern mode'; msg('err', 'Pattern mode: ' + p.short, { error: e, problem: p }); showProblem(p); }
     refreshProj();
   });
   $('btnVid').addEventListener('click', async () => {
+    note('proj', 'busy', 'Switching to video mode…');
     try { await proj.setVideoMode(); msg('ok', 'Video mode.'); } catch (e) { msg('err', 'Video mode: ' + e.message, { error: e }); }
     refreshProj();
   });
   $('btnLedOn').addEventListener('click', async () => {
-    if (!linked() || !ost.fs) msg('warn', 'Projector window is not fullscreen: UV now shines through whatever the Mac shows there.');
+    if (!linked()) msg('warn', 'The projector window is not open: UV now shines through whatever is on the projector screen.');
+    else if (!ost.fs) msg('warn', 'Projector window is not fullscreen: UV now shines through whatever is on the projector screen.');
     try { await proj.ledUv(+$('ledCur').value); msg('warn', `UV LED on (${$('ledCur').value}).`); } catch (e) { msg('err', 'UV on: ' + e.message, { error: e }); }
   });
-  $('btnLedOff').addEventListener('click', () => proj.ledOff().catch(e => msg('err', 'LEDs off failed: ' + e.message + ' — switch the projector off if the UV stays on.', { error: e })));
+  $('btnLedOff').addEventListener('click', () => { stopSweep('the UV LED was switched off'); return proj.ledOff().catch(e => msg('err', 'LEDs off failed: ' + e.message + ' — switch the projector off if the UV stays on.', { error: e })); });
 
   // ---------------- stage ----------------
   const stage = window.VamStage ? new VamStage() : null;
@@ -1117,14 +1160,14 @@ function runControl() {
   // Slicing and geometry always use the chosen target, never the window's current size
   // (a not-yet-fullscreen window would otherwise give a wrong pixel pitch).
   $('gTarget').value = store.get('target', '912x1140');
-  $('gTarget').addEventListener('change', () => { store.set('target', $('gTarget').value); loadGeom(); renderHw(); });
+  $('gTarget').addEventListener('change', () => { store.set('target', $('gTarget').value); loadGeom(); tpUpdate(); renderHw(); });
   const geomKey = () => $('gTarget').value;
   const outKey = () => (linked() && ost) ? `${ost.W}x${ost.H}` : null;
   let geomShown = false;
   function loadGeom() {
     const key = geomKey();
     const all = store.get('geom', {});
-    const g = Object.assign({}, DEFAULTS[key] || DEFAULTS['912x1140'], all[key] || {});
+    const g = Object.assign({}, DEFAULTS[key] || DEFAULTS['912x1140'], Object.fromEntries(Object.entries(all[key] || {}).filter(([, v]) => v !== '' && v != null)));
     for (const k of GKEYS) $(k).value = g[k];
 
     geomChanged(false);
@@ -1140,7 +1183,13 @@ function runControl() {
     const dx = D / w, dz = diamond ? dx / 2 : dx;
     return { key, diamond, cx, w, top, bot, D, dx, dz, shift: diamond ? +$('gShift').value : 0, heightMm: (bot - top + 1) * dz };
   }
+  const geomOk = () => ['gCx', 'gW', 'gTop', 'gBot', 'gD'].every(k => $(k).value !== '' && Number.isFinite(+$(k).value)) && +$('gW').value > 0 && +$('gD').value > 0 && +$('gBot').value > +$('gTop').value;
   function geomChanged(user = true) {
+    if (!geomOk()) {                    // half-typed or impossible: keep the last good values, project nothing new
+      $('gDerived').innerHTML = '<dt>Check</dt><dd><span class="warn">fill in every box; width and Ø above 0, bottom row below top row. Not saved yet.</span></dd>';
+      if (tpShown && $('tpShape').value === 'band') tpUpdate();
+      return;
+    }
     const g = geom();
     $('gDerived').innerHTML =
       `<dt>1 column</dt><dd>${(g.dx * 1000).toFixed(1)} µm at the vial</dd>` +
@@ -1159,7 +1208,7 @@ function runControl() {
   for (const k of ['gGray', 'gStyle']) $(k).addEventListener('input', () => geomChanged(false));
   function renderGeomBtn() { $('btnGeomShow').textContent = geomShown ? 'Stop alignment pattern' : 'Project alignment pattern'; $('btnGeomShow').classList.toggle('on', geomShown); }
   $('btnGeomShow').addEventListener('click', () => {
-    if (running) return;
+    if (running || (!geomShown && !needWindow())) return;
     geomShown = !geomShown; renderGeomBtn();
     if (geomShown && tpShown) { tpShown = false; $('btnTp').textContent = 'Show test pattern'; $('btnTp').classList.remove('on'); }
     if (geomShown) geomChanged(false); else send({ type: 'black' });
@@ -1186,24 +1235,31 @@ function runControl() {
     const shape = $('tpShape').value, gray = Math.max(0, Math.min(255, Math.round(+$('tpGray').value || 0)));
     let rect = null;
     if (shape === 'rect') rect = { x: Math.round(+$('tpX').value), y: Math.round(+$('tpY').value), w: Math.round(+$('tpW').value), h: Math.round(+$('tpH').value) };
-    if (shape === 'band') { const g = geom(); const L = Math.round(g.cx - g.w / 2); rect = { x: L, y: g.top, w: Math.round(g.w), h: g.bot - g.top + 1 }; }
-    return { gray, rect, desc: rect ? `${shape} w${rect.w} h${rect.h} x${rect.x} y${rect.y}` : 'full field' };
+    if (shape === 'band' && !geomOk()) rect = { x: 0, y: 0, w: 0, h: 0 };
+    else if (shape === 'band') { const g = geom(); const L = Math.round(g.cx - g.w / 2); rect = { x: L, y: g.top, w: Math.round(g.w), h: g.bot - g.top + 1 }; }
+    if (rect && (rect.w <= 0 || rect.h <= 0)) rect.w = rect.h = 0;
+    return { gray, rect, name: { full: 'full field', band: 'vial band', rect: 'rectangle' }[shape], desc: rect ? `${shape} w${rect.w} h${rect.h} x${rect.x} y${rect.y}` : 'full field' };
   }
   function tpUpdate() {
     for (const id of ['tpW', 'tpH', 'tpX', 'tpY']) $(id).closest('label').style.display = $('tpShape').value === 'rect' ? '' : 'none';
     const t = tpSpec();
-    $('tpInfo').textContent = `gray ${t.gray} · ${t.desc}`;
-    if (tpShown) send({ type: 'pattern', gray: t.gray, rect: t.rect });
+    const [W, H] = monDims(), r = t.rect; let note = '';
+    if (r) {
+      const w = Math.min(W, r.x + r.w) - Math.max(0, r.x), h = Math.min(H, r.y + r.h) - Math.max(0, r.y);
+      note = w <= 0 || h <= 0 ? ` — nothing visible: ${r.w ? `outside the ${W} × ${H} screen` : 'check the sizes'}` : w < r.w || h < r.h ? ` — partly outside the ${W} × ${H} screen` : '';
+      if (!note && $('tpShape').value === 'band' && outKey() && outKey() !== geomKey()) note = ` — set for ${geomKey()}, but the screen is ${outKey()} (Target, above)`;
+    }
+    $('tpInfo').textContent = `gray ${t.gray} · ${t.desc}${note}`; $('tpInfo').classList.toggle('warn', !!note);
+    if (tpShown) send({ type: 'pattern', gray: t.gray, rect: t.rect, name: t.name });
   }
   $('btnTp').addEventListener('click', () => {
-    if (running) return;
+    if (running || (!tpShown && !needWindow())) return;
     tpShown = !tpShown;
     $('btnTp').textContent = tpShown ? 'Black (stop test pattern)' : 'Show test pattern';
     $('btnTp').classList.toggle('on', tpShown);
     if (tpShown) {
       geomShown = false; renderGeomBtn();
-      if (!linked()) msg('warn', 'Open the projector window first.');
-      else if (!ost.fs) msg('warn', 'Projector window is not fullscreen.');
+      if (!ost.fs) msg('warn', 'Projector window is not fullscreen.');
       tpUpdate();
     } else send({ type: 'black' });
   });
@@ -1745,6 +1801,8 @@ function runControl() {
     if (monFull.width !== W || monFull.height !== H) { monFull.width = W; monFull.height = H; monKey = ''; }
     const s = MON.scene, k = monFrameK();
     const key = JSON.stringify([s.kind, s.gray, s.rect, s.g, k, s.kind === 'print' && !running, W, H, MON.x0, MON.y0, MON.mirror, sino ? sino.nA : 0]);
+    const what = { black: 'black', geom: 'alignment pattern', pattern: `gray ${s.gray}${' · ' + (s.name || (s.rect ? 'rectangle' : 'full field'))}`, still: `frame ${k}`, print: running ? `printing · frame ${k ?? '—'}` : 'black' }[s.kind] || s.kind;
+    $('monInfo').textContent = `${what} · ${W}×${H}` + (linked() ? '' : ' · window not open');
     if (key === monKey) return false;
     monKey = key;
     mctx.fillStyle = '#000'; mctx.fillRect(0, 0, W, H);
@@ -1753,7 +1811,7 @@ function runControl() {
       mctx.fillStyle = col;
       if (g.style !== 'outline') mctx.fillRect(L, g.top, R - L + 1, g.bot - g.top + 1);
       if (g.style !== 'band') { mctx.fillRect(L - 3, g.top, 4, g.bot - g.top + 1); mctx.fillRect(R, g.top, 4, g.bot - g.top + 1); mctx.fillRect(L, g.top, R - L + 1, 3); mctx.fillRect(L, g.bot - 2, R - L + 1, 3);
-        for (let y = g.top; y <= g.bot; y += 16) mctx.fillRect(Math.round(g.cx) - 1, y, 3, 8); }
+        for (let y = g.top; y <= g.bot; y += 16) mctx.fillRect(Math.round(g.cx) - 1, y, 3, Math.min(8, g.bot - y + 1)); }
     } else if (s.kind === 'pattern' && s.gray > 0) {
       mctx.fillStyle = `rgb(${s.gray},${s.gray},${s.gray})`; const r = s.rect; if (r) mctx.fillRect(r.x, r.y, r.w, r.h); else mctx.fillRect(0, 0, W, H);
     } else if (k != null && sino && (s.kind === 'still' || (s.kind === 'print' && running))) {
@@ -1767,8 +1825,6 @@ function runControl() {
     const sc = Math.min(mc.width / W, mc.height / H), dw = Math.round(W * sc), dh = Math.round(H * sc);
     c2.fillStyle = '#202020'; c2.fillRect(0, 0, mc.width, mc.height);
     c2.imageSmoothingEnabled = true; c2.drawImage(monFull, (mc.width - dw) / 2, (mc.height - dh) / 2, dw, dh);
-    const what = { black: 'black', geom: 'alignment pattern', pattern: `gray ${s.gray}${s.rect ? ' · rectangle' : ' · full field'}`, still: `frame ${k}`, print: running ? `printing · frame ${k ?? '—'}` : 'black' }[s.kind] || s.kind;
-    $('monInfo').textContent = `${what} · ${W}×${H}` + (linked() ? '' : ' · window not open');
     return true;
   }
 
@@ -1944,47 +2000,63 @@ function runControl() {
   addEventListener('beforeunload', (e) => { if (mpRec.length) { e.preventDefault(); e.returnValue = ''; } });
 
   // ---------------- gray sweep (power meter) ----------------
-  let sweep = null, gc = store.get('gc', null);
-  const sleepAbortable = async (ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (!sweep || sweep.abort) return false; await new Promise(r => setTimeout(r, Math.min(100, end - Date.now()))); } return true; };
+  let gc = store.get('gc', null);
+  const sleepAbortable = async (ms) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (sweep && !pm.connected) stopSweep('the power meter was disconnected');
+      if (sweep && !linked()) stopSweep('the projector window was closed');
+      if (sweep && sweep.uv && !proj.connected) stopSweep('the projector USB was disconnected: check that the UV is off');
+      if (!sweep || sweep.abort) return false;
+      await bg.sleep(Math.max(1, Math.min(100, end - Date.now())));
+    }
+    return true;
+  };
   const pmStats = (a, b) => VamPMUtil.stats(pmBuf.filter(x => x.wall >= a && x.wall <= b).map(x => x.W));
   $('btnSweep').addEventListener('click', async () => {
     if (sweep || running) return;
     if (!pm || !pm.connected) return msg('err', 'Connect the power meter first: the gray curve is measured with it.');
     if (!linked()) return msg('err', 'Open the projector window first.');
     if (!ost.fs) msg('warn', 'Projector window is not fullscreen: the sweep lights whatever area the window covers.');
-    const lv = $('swLevels').value.split(/[,;\s]+/).filter(Boolean).map(Number).filter(v => Number.isFinite(v) && v >= 0 && v <= 255).map(Math.round);
+    const typed = $('swLevels').value.split(/[,;\s]+/).filter(Boolean), good = t => Number.isFinite(+t) && +t >= 0 && +t <= 255;
+    const lv = typed.filter(good).map(t => Math.round(+t)), skipped = typed.filter(t => !good(t)), uvSweep = $('swLed').checked;
     const hold = +$('swHold').value, gap = +$('swGap').value, settle = Math.max(0, +$('swSettle').value);
     if (!lv.length || !(hold > 0) || !(gap > 0)) return msg('err', 'Check the levels, hold and black times.');
     if (settle >= hold) return msg('err', 'Settle must be shorter than hold.');
+    if (uvSweep && !(proj && proj.connected)) return msg('err', 'Connect the projector USB first so the sweep can switch the UV LED on, or untick "UV LED on for the sweep".');
+    if (skipped.length) msg('warn', `Skipped levels that are not a gray from 0 to 255: ${skipped.join(', ')}.`);
+    if (!uvSweep && proj && proj.led && !proj.led.uv) msg('warn', 'The UV LED is off and "UV LED on for the sweep" is not ticked: the sweep will read only room light.');
+    if (proj && proj.mode === 'video') msg('warn', 'The projector is in video mode: this curve will not be linear and does not apply to printing in pattern mode.');
     const shape = tpSpec();
-    sweep = { abort: false };
-    gc = { id: 'S' + stampNow(), levels: [], shape: shape.desc, hold, gap, settle, mode: proj && proj.mode || '', led: $('swLed').checked ? +$('ledCur').value : 'not switched', wl: pm.settings.wavelength_nm, area: pmArea(), started: isoL(Date.now()) };
+    sweep = { abort: false, uv: uvSweep, why: '' };
+    gc = { id: 'S' + stampNow(), levels: [], shape: shape.desc, hold, gap, settle, mode: proj && proj.mode || '', led: uvSweep ? +$('ledCur').value : 'not switched', wl: pm.settings.wavelength_nm, area: pmArea(), started: isoL(Date.now()) };
     running = true; renderPrintReady(); $('fsSweep').disabled = true; $('btnSweep').disabled = true; $('btnSweepStop').disabled = false;
     geomShown = false; renderGeomBtn(); if (tpShown) { tpShown = false; $('btnTp').textContent = 'Show test pattern'; $('btnTp').classList.remove('on'); }
     let ledOn = false;
     try {
-      if ($('swLed').checked && proj && proj.connected) { await proj.ledUv(+$('ledCur').value); ledOn = true; }
+      if (uvSweep) { ledOn = true; await proj.ledUv(+$('ledCur').value); }
       for (let i = 0; i < lv.length && !sweep.abort; i++) {
         const g = lv[i];
         send({ type: 'black' }); const d0 = Date.now();
         $('swInfo').textContent = `level ${i + 1}/${lv.length}: black, then gray ${g}`;
         if (!await sleepAbortable(gap * 1000)) break;
         const d1 = Date.now();
-        send({ type: 'pattern', gray: g, rect: shape.rect }); const t0 = Date.now();
+        send({ type: 'pattern', gray: g, rect: shape.rect, name: shape.name }); const t0 = Date.now();
         $('swInfo').textContent = `level ${i + 1}/${lv.length}: gray ${g} for ${hold} s`;
         if (!await sleepAbortable(hold * 1000)) break;
         const t1 = Date.now();
         const on = pmStats(t0 + settle * 1000, t1), dark = pmStats(d0 + Math.min(settle, gap / 2) * 1000, d1);
         if (on) gc.levels.push({ gray: g, mean: on.mean, sd: on.sd, n: on.n, dark: dark ? dark.mean : null, t0, t1 });
+        else msg('warn', `Gray ${g}: the power meter gave no reading, level skipped.`);
         store.set('gc', gc); renderGrayCurve();
       }
-    } catch (e) { msg('err', 'Sweep: ' + e.message, { error: e }); }
+    } catch (e) { stopSweep(e.message); msg('err', 'Sweep: ' + e.message, { error: e }); }
     send({ type: 'black' });
-    if (ledOn) { try { await proj.ledOff(); } catch (_) {} }
-    const n = gc.levels.length, aborted = sweep.abort;
+    if (ledOn) { try { await proj.ledOff(); } catch (e) { msg('err', 'The UV LED could not be switched off after the sweep: press Off, or switch the projector off.', { error: e }); } }
+    const n = gc.levels.length, aborted = sweep.abort, why = sweep.why;
     sweep = null; running = false; renderPrintReady(); $('fsSweep').disabled = false; $('btnSweep').disabled = false; $('btnSweepStop').disabled = true;
     $('swInfo').textContent = aborted ? `stopped after ${n} levels` : `done: ${n} levels`;
-    msg(aborted ? 'warn' : 'ok', `Gray sweep ${aborted ? 'stopped' : 'finished'}: ${n} levels measured.`);
+    msg(aborted ? 'warn' : 'ok', `Gray sweep ${aborted ? 'stopped' : 'finished'}${why ? ' because ' + why : ''}: ${n} level${n === 1 ? '' : 's'} measured.`);
     store.set('gc', gc); renderGrayCurve();
   });
   $('btnSweepStop').addEventListener('click', () => { if (sweep) sweep.abort = true; });
@@ -2204,7 +2276,7 @@ function runControl() {
         await proj.ledOff();
       } else if (!(await proj.autoConnect())) { note('proj', '', IDLE.proj); return false; }
       if (!proj.mode) { try { await proj.readMode(); } catch (e) { e.step = 'first read'; throw e; } }
-      note('proj', 'good', `✓ PRO4500 · ${proj.mode} mode`);
+      projNote();
       msg('ok', `Projector USB connected (${proj.mode} mode)${user ? '; LEDs switched off' : ''}.`);
       await refreshProj();
       return true;

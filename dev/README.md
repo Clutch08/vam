@@ -13,3 +13,6 @@
   every simulated failure and its explanation, Copy/Download report contents, system check (Windows-like projector screen
   1920×1080 at 125 %), unplug/replug, sleep/wake, page errors, and a browser without USB APIs. 56 checks, ~2 min.
   `demo.js` is also the fake projector and stage the older tests lacked.
+- `test_calib.py` — Calibrate tab in demo mode, every shape × gray × screen × target compared pixel by pixel with the projector window
+  and the monitor; alignment, arrow keys, window closed/reloaded/reopened, pattern/video mode, odd values, gray curve and its interruptions. 417 checks, ~6 min.
+- `test_hidden.mjs` — projector window covered while Chrome slows background timers (plain Chrome, not Playwright). ~90 s.
