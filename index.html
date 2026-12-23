@@ -1008,7 +1008,7 @@ function runControl() {
       // The window can lose its picture (reloaded, opened again) or keep an old one (this page reloaded): make it show what the monitor says.
       const s = MON.scene;
       if (!m.printing && (!running || sweep) && s.kind !== 'print' && m.scene !== s.kind && (s.kind !== 'still' || m.hasSino)) send(Object.assign({}, s, { type: s.kind }));
-      if (keyChanged) { tpUpdate(); if (!running) setTimeout(() => { if (!running) refreshProj(); }, 1500); }     // the projector's input changed too
+      if (keyChanged) { tpUpdate(); if (!running) setTimeout(() => { if (!running && !busy.proj && !modeBusy) refreshProj().then(autoPattern); }, 1500); }     // the projector's input changed too
       if (keyChanged) pushSinoToOutput(); else if (sino && !m.hasSino && !sinoPushPending) pushSinoToOutput();
       renderHw();
     }
@@ -1059,6 +1059,22 @@ function runControl() {
   // ---------------- projector USB ----------------
   const proj = window.VamProjector ? new VamProjector() : null;
   let inputSig = null;
+  let modeBusy = false, userVideo = false;       // switching now · the user asked for video mode (this visit)
+  const in912 = i => !!i && i.status === 'detected' && i.width === 912 && i.height === 1140;
+  // The projector powers up in video mode; the page puts it in pattern mode by itself. LEDs stay off.
+  async function autoPattern() {
+    if (!proj || !proj.connected || proj.mode !== 'video' || userVideo || modeBusy || running) return;
+    if (proj.led && proj.led.uv && !proj.led.seq) return msg('warn', 'The UV LED is already on: projector left in video mode. Press Off, then switch to pattern mode.');
+    modeBusy = true; renderHw();
+    try {
+      try { inputSig = await proj.inputSignal(); } catch (_) { inputSig = null; }
+      if (!in912(inputSig)) return;               // the line under the projector says what is missing
+      note('proj', 'busy', 'Switching to pattern mode…');
+      await proj.ledOff(); await proj.setPatternMode(); await proj.ledOff();
+      msg('ok', 'Projector set to pattern mode automatically (UV off).');
+    } catch (e) { const p = explain('proj', e, 'pattern'); p.action = 'Pattern mode (automatic)'; msg('err', 'Automatic pattern mode: ' + p.short, { error: e, problem: p }); }
+    finally { modeBusy = false; projNote(); renderHw(); }
+  }
   async function refreshProj() {
     if (!proj || !proj.connected) return;
     try { inputSig = await proj.inputSignal(); } catch (_) { inputSig = null; }
@@ -1071,24 +1087,27 @@ function runControl() {
     const i = inputSig, bad = proj.mode === 'pattern' && i && i.width && (i.width !== 912 || i.height !== 1140);
     if (bad) return note('proj', 'meh', `Pattern mode needs a 912 × 1140 screen; the projector now gets ${i.width} × ${i.height}. Change the resolution or use video mode.`);
     note('proj', 'good', `✓ PRO4500 · ${proj.mode} mode`);
+    if (proj.mode === 'video' && i && i.width && !in912(i)) $('projNote').append(` (screen ${i.width} × ${i.height}; pattern mode needs 912 × 1140)`);
     if (proj.mode === 'video') {
       const a = document.createElement('a'); a.textContent = 'Switch to pattern mode'; a.style.display = 'block';
       a.addEventListener('click', () => $('btnPat').click()); $('projNote').appendChild(a);
     }
   }
   if (proj) {
-    proj.addEventListener('led', renderHw); proj.addEventListener('mode', () => { if (!busy.proj) projNote(); renderHw(); }); proj.addEventListener('status', renderHw);
+    proj.addEventListener('led', renderHw); proj.addEventListener('mode', () => { if (!busy.proj && !modeBusy) projNote(); renderHw(); }); proj.addEventListener('status', renderHw);
   }
   $('btnHid').addEventListener('click', () => connectProj(true));
   $('btnPat').addEventListener('click', async () => {
+    if (modeBusy) return; modeBusy = true; userVideo = false; renderHw();
     try { msg('', 'Setting pattern mode…'); note('proj', 'busy', 'Switching to pattern mode…'); const r = await proj.setPatternMode(); msg('ok', `Pattern mode running (exposure = frame period ${r.periodUs} µs, input ${r.input.width}×${r.input.height} @ ${r.input.vfreqHz} Hz).`); }
     catch (e) { const p = explain('proj', e, 'pattern'); p.action = 'Pattern mode'; msg('err', 'Pattern mode: ' + p.short, { error: e, problem: p }); showProblem(p); }
-    refreshProj();
+    modeBusy = false; refreshProj();
   });
   $('btnVid').addEventListener('click', async () => {
+    if (modeBusy) return; modeBusy = true; userVideo = true; renderHw();
     note('proj', 'busy', 'Switching to video mode…');
     try { await proj.setVideoMode(); msg('ok', 'Video mode.'); } catch (e) { msg('err', 'Video mode: ' + e.message, { error: e }); }
-    refreshProj();
+    modeBusy = false; refreshProj();
   });
   $('btnLedOn').addEventListener('click', async () => {
     if (!linked()) msg('warn', 'The projector window is not open: UV now shines through whatever is on the projector screen.');
@@ -1135,7 +1154,7 @@ function runControl() {
     $('pMode').innerHTML = proj && proj.mode ? (proj.mode === 'pattern' ? '<span class="ok">pattern (linear, 1:1)</span>' : 'video') : '—';
     $('pIn').textContent = inputSig ? `${inputSig.width} × ${inputSig.height} @ ${inputSig.vfreqHz} Hz (${inputSig.status})` : '—';
     $('pLed').innerHTML = proj && proj.led ? (proj.led.uv ? `<span class="err">${proj.ledDesc()}</span>` : `<span class="ok">${proj.ledDesc()}</span>`) : '—';
-    for (const id of ['btnPat', 'btnVid', 'btnLedOn', 'btnLedOff']) $(id).disabled = !(proj && proj.connected) || running;
+    for (const id of ['btnPat', 'btnVid', 'btnLedOn', 'btnLedOff']) $(id).disabled = !(proj && proj.connected) || running || modeBusy;
     $('btnLedOff').disabled = !(proj && proj.connected);
     $('btnSt').textContent = stage && stage.connected ? 'Disconnect' : 'Connect';
     $('btnStRun').disabled = !(stage && stage.connected) || running;
@@ -2015,6 +2034,7 @@ function runControl() {
   const pmStats = (a, b) => VamPMUtil.stats(pmBuf.filter(x => x.wall >= a && x.wall <= b).map(x => x.W));
   $('btnSweep').addEventListener('click', async () => {
     if (sweep || running) return;
+    if (modeBusy) return msg('warn', 'The projector is changing mode: try again in a few seconds.');
     if (!pm || !pm.connected) return msg('err', 'Connect the power meter first: the gray curve is measured with it.');
     if (!linked()) return msg('err', 'Open the projector window first.');
     if (!ost.fs) msg('warn', 'Projector window is not fullscreen: the sweep lights whatever area the window covers.');
@@ -2276,6 +2296,7 @@ function runControl() {
         await proj.ledOff();
       } else if (!(await proj.autoConnect())) { note('proj', '', IDLE.proj); return false; }
       if (!proj.mode) { try { await proj.readMode(); } catch (e) { e.step = 'first read'; throw e; } }
+      await autoPattern();
       projNote();
       msg('ok', `Projector USB connected (${proj.mode} mode)${user ? '; LEDs switched off' : ''}.`);
       await refreshProj();
@@ -2452,7 +2473,7 @@ function runControl() {
     const zk = VamDiag.zoomKey();
     return `<p><b>Measuring UV power with the projector</b> (wear UV glasses; never look into the beam):</p>` + OL([
       'Plug the <b>PM100D2</b> into the computer (USB-C) and switch it on. Plug in the <b>projector</b>: its HDMI video cable and its USB cable. Switch it on.',
-      `Open this page in <b>Google Chrome</b>. Devices used here before connect by themselves (✓ in their box). Otherwise press <b>Connect</b> in the Power meter box and in the Projector box and pick the device in Chrome's list.`,
+      `Open this page in <b>Google Chrome</b>. Devices used here before connect by themselves (✓ in their box). Otherwise press <b>Connect</b> in the Power meter box and in the Projector box and pick the device in Chrome's list. The projector is put in <b>pattern mode</b> by itself (its screen must be 912 × 1140).`,
       `Press <b>Open window</b> in the Projector box. The black projector window opens on the projector screen; <b>click once inside it</b> so it goes fullscreen. If it opened on this screen, drag it to the projector screen first. (Browser zoom must be 100 %: ${zk}.)`,
       'Put the S130C sensor where the light should be measured, <b>cover it</b> and press <b>Zero</b> (Power meter box).',
       '<b>Calibrate</b> tab → Test pattern: choose the gray level and shape, press <b>Show test pattern</b>. The Projector monitor (right) shows what is projected.',

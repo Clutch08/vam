@@ -34,7 +34,7 @@ async def fresh(b, **kw):
     return ctx, pg
 async def connect(pg):
     for x in ("#btnPmConn", "#btnHid"): await click(pg, x)
-    await wait(pg, 1500)
+    await wait(pg, 3500)
 async def openwin(ctx, pg):
     async with ctx.expect_page() as pi: await click(pg, "#btnOpen")
     o = await pi.value; await o.wait_for_load_state(); await wait(pg, 1300); return o
@@ -138,6 +138,26 @@ async def modes(b):
     check("912" in await txt(pg, "#projNote"), "pattern mode on a 1280x800 screen is flagged: " + await txt(pg, "#projNote"))
     check(not pg.errs, "page errors: " + str(pg.errs[:3])); await ctx.close()
 
+async def auto(b):
+    sec("pattern mode by itself")
+    ctx, pg = await fresh(b); note = lambda: txt(pg, "#projNote")
+    await click(pg, "#btnHid"); await wait(pg, 3500)
+    check("pattern mode" in await note() and "LED off" in await txt(pg, "#projMini"), "Connect → pattern mode, UV off: " + await note())
+    await click(pg, "#btnVid"); await wait(pg, 1500); await pg.evaluate("VamDemo.setPlugged('proj',false)"); await wait(pg, 500)
+    await pg.evaluate("VamDemo.setPlugged('proj',true)"); await wait(pg, 5000); check("video mode" in await note(), "video chosen by hand is kept after replug: " + await note())
+    await ctx.close()
+    ctx, pg = await fresh(b)                                             # device allowed earlier: connects while the page opens
+    await setv(pg, "#dRes", "1280x800"); await click(pg, "#btnHid"); await wait(pg, 3000)
+    check("video mode" in await txt(pg, "#projNote") and "912" in await txt(pg, "#projNote"), "1280x800: stays in video and says what is missing: " + await txt(pg, "#projNote"))
+    o = await openwin(ctx, pg); await setv(pg, "#dRes", "912x1140"); await wait(pg, 5500)
+    check("pattern mode" in await txt(pg, "#sbMode"), "resolution corrected later → pattern mode by itself")
+    await ctx.close()
+    ctx = await b.new_context()
+    await ctx.route("**/demo.js*", lambda r: r.fulfill(body=open("demo.js").read().replace("validate: 0, granted: false", "validate: 0, granted: true"), content_type="text/javascript"))
+    pg = await ctx.new_page(); await pg.goto(BASE + "?demo=1"); await wait(pg, 5000)
+    check("pattern mode" in await txt(pg, "#projNote") and "LED off" in await txt(pg, "#projMini"), "page opened with a known projector → pattern mode, no click: " + await txt(pg, "#projNote"))
+    await ctx.close()
+
 async def fields(b):
     sec("odd values in the boxes")
     ctx, pg = await fresh(b); await connect(pg); o = await openwin(ctx, pg); await click(pg, "#btnTp"); await setv(pg, "#tpShape", "full")
@@ -208,7 +228,7 @@ async def sweeps(b):
     check(not pg.errs, "page errors: " + str(pg.errs[:3])); await ctx.close()
 
 async def main():
-    which = sys.argv[1:] or ["patterns", "alignment", "windowlife", "modes", "fields", "sweeps"]
+    which = sys.argv[1:] or ["patterns", "alignment", "windowlife", "modes", "auto", "fields", "sweeps"]
     async with async_playwright() as p:
         b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", headless=True, args=ARGS)
         for w in which:

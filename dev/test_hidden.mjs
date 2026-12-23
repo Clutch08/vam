@@ -14,7 +14,7 @@ async function attach(t) {
 }
 const c = await attach((await j('/json/list')).find(t => t.type === 'page'));
 await c.cmd('Page.enable'); await c.cmd('Page.navigate', { url: url + '?demo=1' }); await sleep(2500);
-await c.ev(`(()=>{const w=window.open;window.open=(u,n)=>w.call(window,u,n);for(const b of ['btnPmConn','btnHid'])document.getElementById(b).click()})()`); await sleep(1500);
+await c.ev(`(()=>{const w=window.open;window.open=(u,n)=>w.call(window,u,n);for(const b of ['btnPmConn','btnHid'])document.getElementById(b).click()})()`); await sleep(3500);
 await c.ev(`document.getElementById('btnOpen').click()`); await sleep(2000);
 const o = await attach((await j('/json/list')).find(t => t.type === 'page' && t.url.includes('view=output')));
 await c.cmd('Page.bringToFront'); await sleep(800);
