@@ -78,13 +78,15 @@
       if (!ok) { this._status('no answer from firmware (is it VAMCTL-2.x?)'); return; }
       await this.send('WATCHDOG 3');
       await this.send('STREAM 100');
-      clearInterval(this._ping);
-      this._ping = setInterval(() => { this.send('PING').catch(() => {}); }, 1000);
+      // Keep-alive: the firmware stops the motor after 3 s without it. Chrome slows normal timers of a covered window
+      // to one a minute, so use the page's background timer when there is one.
+      const tok = this._ping = {}, wait = window.VamBg ? window.VamBg.sleep : ms => new Promise(r => setTimeout(r, ms));
+      (async () => { while (this._ping === tok) { this.send('PING').catch(() => {}); await wait(1000); } })();
       this._status('ready');
     }
 
     async disconnect() {
-      clearInterval(this._ping);
+      this._ping = null;
       this._closing = true;
       try { await this.send('STOP'); } catch (_) {}
       try { await this.send('STREAM 0'); } catch (_) {}
@@ -97,7 +99,7 @@
     }
 
     _lost() {
-      clearInterval(this._ping);
+      this._ping = null;
       this.connected = false;
       this.running = false;
       this._status('USB disconnected');

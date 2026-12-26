@@ -16,3 +16,7 @@
 - `test_calib.py` — Calibrate tab in demo mode, every shape × gray × screen × target compared pixel by pixel with the projector window
   and the monitor; alignment, arrow keys, window closed/reloaded/reopened, pattern/video mode, odd values, gray curve and its interruptions. 422 checks, ~6 min.
 - `test_hidden.mjs` — projector window covered while Chrome slows background timers (plain Chrome, not Playwright). ~90 s.
+- `test_print.py` — Print tab in demo mode: every up axis × size mode × position × screen against shapes computed from scratch, gray levels for every
+  brightness/gain/smoothing, stale-sinogram protection, projected pixels incl. mirror, npz round trip, timed prints, 13 ways to interrupt a print,
+  ABORT at every moment of the start. 799 checks, ~12 min; run sections separately, e.g. `test_print.py prints faults`.
+- `test_print_hidden.mjs` — a 48 s print while the control page is covered (needs any STL as 2nd argument). ~70 s.

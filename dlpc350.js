@@ -15,7 +15,8 @@
   'use strict';
   const VID = 0x0451, PID = 0x6401;
   const le32 = v => [v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255];
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  // the page's background timer when there is one: Chrome slows normal timers of a covered window to 1 s or more
+  const sleep = ms => window.VamBg ? window.VamBg.sleep(ms) : new Promise(r => setTimeout(r, ms));
 
   class VamProjector extends EventTarget {
     constructor() {

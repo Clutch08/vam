@@ -358,8 +358,8 @@
       if (binary) return { meanLit: gain, clipped: 0 };
       const g = gain * 255 / ref; let lit = 0, sum = 0, clip = 0;
       for (let i = 0; i < sv.length; i++) {
-        const q = Math.round(sv[i] * g); if (q < 1) continue;
-        lit++; if (q > 255) { clip++; sum += 255; } else sum += q;
+        const v = sv[i] * g, q = Math.round(Math.min(255 * gain, v)); if (q < 1) continue;
+        lit++; sum += q; if (v > 255.5 * gain) clip++;
       }
       return { meanLit: lit ? sum / lit / 255 : 0, clipped: lit ? clip / lit : 0 };
     };
@@ -378,9 +378,11 @@
         const v = buf[4 * i];
         if (binary) { frames[off + i] = v >= 0.5 ? gBin : 0; continue; }
         if (v <= 0) { frames[off + i] = 0; continue; }
-        const q = Math.round(v * g);
+        // gain scales the whole pattern: clip at full white first, so no pixel exceeds 255 x gain
+        const x = v * g, q = Math.round(Math.min(255 * gain, x));
         if (q >= 1) nLit++;
-        if (q > 255) { frames[off + i] = 255; clipped++; } else frames[off + i] = q;
+        if (x > 255.5 * gain) clipped++;
+        frames[off + i] = q;
       }
       if (k % 8 === 0) { opts.onProgress && opts.onProgress(0.5 + 0.5 * k / nA, `projecting ${k}/${nA} (pass 2: frames)`); await yieldUI(); }
     }
@@ -580,15 +582,6 @@
     if (a.shape.length !== 3) throw new Error('array must be 3-D (nR, nTheta, nZ)');
     if (a.fortran) throw new Error('Fortran-ordered arrays are not supported');
     const [nR, nT, nZ] = a.shape;
-    let mx = 0; for (let i = 0; i < a.data.length; i++) if (a.data[i] > mx) mx = a.data[i];
-    const sc = mx > 0 ? 255 / mx : 0;
-    const frames = new Uint8Array(nT * nZ * nR);
-    for (let u = 0; u < nR; u++) for (let k = 0; k < nT; k++) for (let r = 0; r < nZ; r++) {
-      const v = a.data[(u * nT + k) * nZ + r];
-      frames[k * nZ * nR + r * nR + u] = v <= 0 ? 0 : Math.round(v * sc);
-    }
-    let angles = new Float32Array(nT).map((_, k) => k * 360 / nT);
-    if (files['angles.npy']) { const an = parseNpy(files['angles.npy']); if (an.data.length === nT) angles = Float32Array.from(an.data); }
     const meta = {};
     if (files['meta.npy']) {
       const m = files['meta.npy'], hl = m[8] | (m[9] << 8), head = new TextDecoder().decode(m.subarray(10, 10 + hl));
@@ -602,7 +595,26 @@
         }
       }
     }
-    return { frames, nA: nT, nu: nR, nz: nZ, angles, meta, source: 'npz' };
+    // Files saved by this page hold gray / 255 and keep their brightness; others are scaled so their brightest value is 255.
+    let mx = 0; for (let i = 0; i < a.data.length; i++) if (a.data[i] > mx) mx = a.data[i];
+    const own = /vam-controller/.test(meta.source || '') && mx <= 1.0001, sc = own ? 255 : mx > 0 ? 255 / mx : 0;
+    // The printer needs frame k at k x 360 / nT degrees: pick the file's nearest angle, and refuse a partial turn.
+    const step = 360 / nT, pick = new Int32Array(nT).map((_, k) => k);
+    if (files['angles.npy']) {
+      const an = parseNpy(files['angles.npy']).data;
+      if (an.length === nT) for (let k = 0; k < nT; k++) {
+        let best = Infinity;
+        for (let i = 0; i < nT; i++) { const d = Math.abs((((an[i] - k * step) % 360) + 540) % 360 - 180); if (d < best - 1e-4) { best = d; pick[k] = i; } }
+        if (best > 1.01 * step) throw new Error(`its angles (${(+an[0]).toFixed(0)}° to ${(+an[nT - 1]).toFixed(0)}°) do not cover a full turn; the printer needs all 360°`);
+      }
+    }
+    const frames = new Uint8Array(nT * nZ * nR);
+    for (let u = 0; u < nR; u++) for (let k = 0; k < nT; k++) for (let r = 0; r < nZ; r++) {
+      const v = a.data[(u * nT + pick[k]) * nZ + r];
+      frames[k * nZ * nR + r * nR + u] = v <= 0 ? 0 : Math.round(v * sc);
+    }
+    const angles = new Float32Array(nT).map((_, k) => k * step);
+    return { frames, nA: nT, nu: nR, nz: nZ, angles, meta, source: 'npz', rescaled: !own && Math.abs(mx - 1) > 1e-3 ? +mx.toPrecision(3) : 0 };
   };
 
   // Nearest-neighbour resample of every frame to (nu2, nz2), for imported low-resolution sinograms.

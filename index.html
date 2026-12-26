@@ -503,7 +503,8 @@
       <label><input type="checkbox" data-fail="projSilent"> Projector: USB connected but silent</label><br>
       <label><input type="checkbox" data-fail="stageBusy"> Stage: port busy (Arduino IDE, other tab)</label><br>
       <label><input type="checkbox" data-fail="stageNoPorts"> Stage: no serial ports (Windows CP210x driver)</label><br>
-      <label><input type="checkbox" data-fail="stageNoFw"> Stage: port answers nothing (wrong port / firmware)</label>
+      <label><input type="checkbox" data-fail="stageNoFw"> Stage: port answers nothing (wrong port / firmware)</label><br>
+      <label><input type="checkbox" data-fail="stageMute"> Stage: goes silent while connected</label>
     </fieldset>
     <div class="row"><b>Projector screen</b>
       <label><select id="dRes"><option value="912x1140">912 × 1140</option><option value="1280x800">1280 × 800</option><option value="1920x1080">1920 × 1080</option></select></label>
@@ -723,14 +724,14 @@
   };
 })();
 </script>
-<script src="demo.js?v=1"></script>
-<script src="stage.js?v=2.1"></script>
-<script src="dlpc350.js?v=1"></script>
-<script src="slicer.js?v=0.4"></script>
+<script src="demo.js?v=2"></script>
+<script src="stage.js?v=2.2"></script>
+<script src="dlpc350.js?v=2"></script>
+<script src="slicer.js?v=0.5"></script>
 <script src="pm100.js?v=1.3"></script>
 <script>
 'use strict';
-const VERSION = 'VAM Controller v0.3';
+const VERSION = 'VAM Controller v0.4';
 const IS_OUTPUT = document.documentElement.dataset.view === 'output';
 const absNow = () => performance.timeOrigin + performance.now();
 
@@ -751,6 +752,8 @@ const bg = (() => {
   return { sleep: ms => new Promise(r => after(ms, r)), every: (ms, f) => { const go = () => { try { f(); } finally { after(ms, go); } }; after(ms, go); } };
 })();
 
+window.VamBg = bg;      // stage.js: the keep-alive ping must not slow down when this window is covered
+
 function runOutput() {
   document.getElementById('ctl').remove();
   document.title = 'VAM output';
@@ -759,7 +762,7 @@ function runOutput() {
   ctx.imageSmoothingEnabled = false;
   let W = 0, H = 0, fsSince = null;
   let scene = { kind: 'black' };
-  let sino = null;           // {frames, nA, nu, nz, x0, y0, mirror}
+  let sino = null;           // {frames, nA, nu, nz, x0, y0, mirror, shift}
   let img = null, img32 = null;
   let st = null;             // latest stage sample {pos, espMs, recvAbs, dps, speed, running}
   let offMin = [];           // recent (recvAbs - espMs) for the latency-free clock offset
@@ -797,7 +800,9 @@ function runOutput() {
     const off = k * nz * nu;
     for (let r = 0; r < nz; r++) {
       const src = off + r * nu, dst = r * nu;
-      if (mirror) for (let i = 0; i < nu; i++) { const v = frames[src + nu - 1 - i]; img32[dst + i] = 0xFF000000 | (v << 16) | (v << 8) | v; }
+      // Mirror about the axis in space: odd rows sit half a column over, so they flip about a pixel one column away.
+      const d = mirror && ((r + sino.y0) & 1) ? Math.round(2 * (sino.shift || 0)) : 0;
+      if (mirror) for (let i = 0; i < nu; i++) { const j = nu - 1 - i - d, v = j >= 0 && j < nu ? frames[src + j] : 0; img32[dst + i] = 0xFF000000 | (v << 16) | (v << 8) | v; }
       else for (let i = 0; i < nu; i++) { const v = frames[src + i]; img32[dst + i] = 0xFF000000 | (v << 16) | (v << 8) | v; }
     }
     ctx.putImageData(img, sino.x0, sino.y0);
@@ -828,6 +833,7 @@ function runOutput() {
     if (job.t0 == null) { job.t0 = T; post({ type: 'printOn', absT0: T }); }
     const el = T - job.t0;
     if (el >= job.Tms) return finish('ok', T);
+    if (st && T - st.recvAbs > 1200) return finish('the rotation stage stopped reporting its angle', T);     // never hold one frame
     const ang = stageAngle(T + job.lead);
     let k = job.lastK;
     if (ang != null) {
@@ -851,6 +857,7 @@ function runOutput() {
   let sim = false;                 // demo: the canvas has the simulated screen's pixels, shrunk to fit this window
   function setSize(w, h, fromSim = false) {
     if ((sim && !fromSim) || (w === W && h === H)) return;
+    if (job) finish('the projector screen changed size');
     W = w; H = h; cv.width = W; cv.height = H; ctx.imageSmoothingEnabled = false; paint(); sendState();
   }
   try {
@@ -870,10 +877,10 @@ function runOutput() {
     try { if ('wakeLock' in navigator) await navigator.wakeLock.request('screen'); } catch (_) {}
   }
   addEventListener('click', goFs);
-  addEventListener('keydown', (e) => { if (e.key === 'f' || e.key === 'F') goFs(); });
+  addEventListener('keydown', (e) => { if (e.key === 'f' || e.key === 'F') goFs(); if (e.key === 'Escape') post({ type: 'esc' }); });
   addEventListener('contextmenu', e => e.preventDefault());
   setTimeout(goFs, 300);
-  document.addEventListener('fullscreenchange', () => { fsSince = document.fullscreenElement ? Date.now() : null; sendState(); });
+  document.addEventListener('fullscreenchange', () => { fsSince = document.fullscreenElement ? Date.now() : null; if (job && !document.fullscreenElement) finish('the projector window left fullscreen'); sendState(); });
   document.addEventListener('visibilitychange', sendState);
 
   addEventListener('message', (e) => {
@@ -883,7 +890,9 @@ function runOutput() {
       case 'black': if (job) finish('stopped'); scene = { kind: 'black' }; paint(); break;
       case 'geom': if (!job) { scene = { kind: 'geom', g: m.g }; paint(); } break;
       case 'pattern': if (!job) { scene = { kind: 'pattern', gray: m.gray, rect: m.rect }; paint(); } break;
-      case 'sino': sino = { frames: new Uint8Array(m.buf), nA: m.nA, nu: m.nu, nz: m.nz, x0: m.x0, y0: m.y0, mirror: !!m.mirror }; img = null; post({ type: 'sinoOk', bytes: m.buf.byteLength }); break;
+      case 'sino': sino = { frames: new Uint8Array(m.buf), nA: m.nA, nu: m.nu, nz: m.nz, x0: m.x0, y0: m.y0, mirror: !!m.mirror, shift: m.shift || 0 }; img = null;
+        if (!job && scene.kind === 'still') { scene.k = Math.min(scene.k, m.nA - 1); paint(); }
+        post({ type: 'sinoOk', bytes: m.buf.byteLength }); break;
       case 'mirror': if (sino) sino.mirror = !!m.mirror; if (!job) paint(); break;
       case 'still': if (!job && sino) { scene = { kind: 'still', k: m.k }; paint(); } break;
       case 'stage': {
@@ -916,6 +925,7 @@ function runOutput() {
 function runControl() {
   const $ = id => document.getElementById(id);
   let running = false, lastDetail = null, tpShown = false;
+  let printing = false, slicing = false, stopWhy = '';        // running = a print or a gray sweep
   $('ver').textContent = 'v' + VERSION.replace('VAM Controller v', '');
   const DEMO = VamDiag.DEMO;
   const PFX = DEMO ? 'vamdemo.' : 'vamprint.';      // the demo never touches the real settings, gray curve or print log
@@ -990,7 +1000,7 @@ function runControl() {
       case 'pattern': MON.scene = { kind: 'pattern', gray: m.gray, rect: m.rect, name: m.name }; break;
       case 'still': MON.scene = { kind: 'still', k: m.k }; break;
       case 'print': MON.scene = { kind: 'print', dir: m.dir, offset: m.offset, ang0: m.ang0 }; MON.mirror = !!m.mirror; break;
-      case 'sino': MON.x0 = m.x0; MON.y0 = m.y0; MON.mirror = !!m.mirror; break;
+      case 'sino': MON.x0 = m.x0; MON.y0 = m.y0; MON.mirror = !!m.mirror; MON.shift = m.shift || 0; MON.n = (MON.n || 0) + 1; break;
       case 'mirror': MON.mirror = !!m.mirror; break;
     }
   }
@@ -1006,6 +1016,7 @@ function runControl() {
       const keyChanged = !ost || ost.W !== st.W || ost.H !== st.H; ost = st;
       if (DEMO && (m.W !== st.W || m.H !== st.H)) send({ type: 'sim', w: st.W, h: st.H });
       // The window can lose its picture (reloaded, opened again) or keep an old one (this page reloaded): make it show what the monitor says.
+      if (printWait && printWait.on && !m.printing) stopPrint('the projector window was reloaded');
       const s = MON.scene;
       if (!m.printing && (!running || sweep) && s.kind !== 'print' && m.scene !== s.kind && (s.kind !== 'still' || m.hasSino)) send(Object.assign({}, s, { type: s.kind }));
       if (keyChanged) { tpUpdate(); if (!running) setTimeout(() => { if (!running && !busy.proj && !modeBusy) refreshProj().then(autoPattern); }, 1500); }     // the projector's input changed too
@@ -1013,6 +1024,7 @@ function runControl() {
       renderHw();
     }
     else if (m.type === 'fsResult' && !m.ok && !DEMO) msg('warn', 'Chrome refused fullscreen without a click in that window: click once inside the projector window.');
+    else if (m.type === 'esc') { if (sweep) stopSweep('Esc was pressed'); abortPrint(); }
     else if (m.type === 'printOn') { if (printWait) printWait.onOn(m); }
     else if (m.type === 'printDone') { if (printWait) printWait.done(m); }
     else if (m.type === 'sinoOk') { sinoPushPending = false; renderHw(); }
@@ -1021,7 +1033,7 @@ function runControl() {
   const tpOff = () => { tpShown = false; $('btnTp').textContent = 'Show test pattern'; $('btnTp').classList.remove('on'); };
   function outClosed() {
     out = null; ost = null; MON.scene = { kind: 'black' };
-    geomShown = false; renderGeomBtn(); tpOff();
+    geomShown = false; renderGeomBtn(); tpOff(); stillOff();
     const uv = proj && proj.led && proj.led.uv;
     msg('warn', 'Projector window closed.' + (uv ? ' The UV LED is still on and shines through whatever is on the projector screen: press Off.' : ''));
   }
@@ -1050,7 +1062,7 @@ function runControl() {
     try { out.postMessage({ __vam: 1, type: 'fullscreen' }, { targetOrigin: '*', delegate: 'fullscreen' }); } catch (_) { send({ type: 'fullscreen' }); }
   });
   $('btnBlack').addEventListener('click', () => {
-    stopSweep('Force black was pressed');
+    stopSweep('Force black was pressed'); stopPrint('Force black was pressed'); stillOff();
     geomShown = false; renderGeomBtn();
     if (tpShown) { tpShown = false; $('btnTp').textContent = 'Show test pattern'; $('btnTp').classList.remove('on'); }
     send({ type: 'black' });
@@ -1114,7 +1126,7 @@ function runControl() {
     else if (!ost.fs) msg('warn', 'Projector window is not fullscreen: UV now shines through whatever is on the projector screen.');
     try { await proj.ledUv(+$('ledCur').value); msg('warn', `UV LED on (${$('ledCur').value}).`); } catch (e) { msg('err', 'UV on: ' + e.message, { error: e }); }
   });
-  $('btnLedOff').addEventListener('click', () => { stopSweep('the UV LED was switched off'); return proj.ledOff().catch(e => msg('err', 'LEDs off failed: ' + e.message + ' — switch the projector off if the UV stays on.', { error: e })); });
+  $('btnLedOff').addEventListener('click', () => { stopSweep('the UV LED was switched off'); stopPrint('the UV LED was switched off'); return proj.ledOff().catch(e => msg('err', 'LEDs off failed: ' + e.message + ' — switch the projector off if the UV stays on.', { error: e })); });
 
   // ---------------- stage ----------------
   const stage = window.VamStage ? new VamStage() : null;
@@ -1134,8 +1146,8 @@ function runControl() {
     };
     requestAnimationFrame(tick);
   }
-  $('btnSt').addEventListener('click', () => connectStage(true));
-  $('btnStStop').addEventListener('click', () => stage.stop().catch(e => msg('err', 'Stage: ' + e.message, { error: e })));
+  $('btnSt').addEventListener('click', () => { stopPrint('the rotation stage was disconnected'); connectStage(true); });
+  $('btnStStop').addEventListener('click', () => { stopPrint('STOP was pressed on the rotation stage'); stage.stop().catch(e => msg('err', 'Stage: ' + e.message, { error: e })); });
   $('btnStRun').addEventListener('click', () => stage.run(+$('stTestSpeed').value).catch(e => msg('err', 'Stage: ' + e.message, { error: e })));
 
   function renderHw() {
@@ -1156,6 +1168,7 @@ function runControl() {
     $('pLed').innerHTML = proj && proj.led ? (proj.led.uv ? `<span class="err">${proj.ledDesc()}</span>` : `<span class="ok">${proj.ledDesc()}</span>`) : '—';
     for (const id of ['btnPat', 'btnVid', 'btnLedOn', 'btnLedOff']) $(id).disabled = !(proj && proj.connected) || running || modeBusy;
     $('btnLedOff').disabled = !(proj && proj.connected);
+    $('btnOpen').disabled = $('btnHid').disabled = running;
     $('btnSt').textContent = stage && stage.connected ? 'Disconnect' : 'Connect';
     $('btnStRun').disabled = !(stage && stage.connected) || running;
     if (stage && stage.info) $('stFw').textContent = `${stage.info.fw} · ${stage.info.deg_per_step}°/step`;
@@ -1183,6 +1196,9 @@ function runControl() {
   const geomKey = () => $('gTarget').value;
   const outKey = () => (linked() && ost) ? `${ost.W}x${ost.H}` : null;
   let geomShown = false;
+  let stl = null, stlName = '', stlSeq = 0, placed = null, vox = null, sino = null, sinoGeom = null, sinoInfo = null;
+  let placedGeom = '', partDirty = false, partTimer = 0, partErr = '', sinoKey = null, stillShown = false;
+  const stillOff = () => { stillShown = false; $('btnStill').classList.remove('on'); $('btnStill').textContent = 'Show this frame on the projector'; };
   function loadGeom() {
     const key = geomKey();
     const all = store.get('geom', {});
@@ -1220,7 +1236,10 @@ function runControl() {
     if (user) saveGeom();
     if (tpShown && $('tpShape').value === 'band') tpUpdate();
     if (geomShown) send({ type: 'geom', g: { cx: g.cx, w: g.w, top: g.top, bot: g.bot, gray: +$('gGray').value, style: $('gStyle').value } });
-    if (placed) drawPreviews();
+    if (stl) {                        // the part is measured in the vial's pixels: rebuild it when they change
+      const k = [g.key, g.w, g.top, g.bot, g.D].join();
+      if (k !== placedGeom) { placedGeom = k; partDirty = true; clearTimeout(partTimer); partTimer = setTimeout(replace, 150); }
+    }
     checkSinoGeom();
   }
   for (const k of GKEYS) { $(k).addEventListener('input', () => geomChanged()); }
@@ -1228,12 +1247,13 @@ function runControl() {
   function renderGeomBtn() { $('btnGeomShow').textContent = geomShown ? 'Stop alignment pattern' : 'Project alignment pattern'; $('btnGeomShow').classList.toggle('on', geomShown); }
   $('btnGeomShow').addEventListener('click', () => {
     if (running || (!geomShown && !needWindow())) return;
+    stillOff();
     geomShown = !geomShown; renderGeomBtn();
     if (geomShown && tpShown) { tpShown = false; $('btnTp').textContent = 'Show test pattern'; $('btnTp').classList.remove('on'); }
     if (geomShown) geomChanged(false); else send({ type: 'black' });
   });
   addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { abortPrint(); return; }
+    if (e.key === 'Escape') { if (!sweep) abortPrint(); return; }
     const tag = document.activeElement && document.activeElement.tagName;
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes(tag) || running || document.body.dataset.tab !== 'cal') return;
     const step = e.altKey ? 10 : 1;
@@ -1273,6 +1293,7 @@ function runControl() {
   }
   $('btnTp').addEventListener('click', () => {
     if (running || (!tpShown && !needWindow())) return;
+    stillOff();
     tpShown = !tpShown;
     $('btnTp').textContent = tpShown ? 'Black (stop test pattern)' : 'Show test pattern';
     $('btnTp').classList.toggle('on', tpShown);
@@ -1285,18 +1306,21 @@ function runControl() {
   tpUpdate();
 
   // ---------------- object / slicer ----------------
-  let stl = null, stlName = '', placed = null, vox = null, sino = null, sinoGeom = null, sinoInfo = null;
   function readFile(f) {
     const r = new FileReader();
     return new Promise((res, rej) => { r.onload = () => res(r.result); r.onerror = rej; r.readAsArrayBuffer(f); });
   }
+  const locked = () => { if (!running && !slicing) return false; msg('warn', running ? 'Wait until the print or sweep has finished.' : 'Wait until slicing has finished.'); return true; };
   async function loadStl(f) {
+    if (locked()) return;
     try {
-      stl = VamSlicer.parseSTL(await readFile(f)); stlName = f.name;
+      const t = VamSlicer.parseSTL(await readFile(f)); if (locked()) return;
+      stl = t; stlName = f.name; stlSeq++;
       msg('ok', `Loaded ${f.name}: ${stl.n} triangles (${stl.format}).`);
       replace();
     } catch (e) { msg('err', 'STL: ' + e.message, { error: e }); }
   }
+  for (const id of ['fStl', 'fNpz']) $(id).addEventListener('click', () => { $(id).value = ''; });      // so the same file can be loaded again after editing it
   $('fStl').addEventListener('change', e => e.target.files[0] && loadStl(e.target.files[0]));
   $('fNpz').addEventListener('change', e => e.target.files[0] && loadNpz(e.target.files[0]));
   const drop = $('drop');
@@ -1307,8 +1331,8 @@ function runControl() {
     const f = e.dataTransfer.files[0]; if (!f) return;
     if (/\.npz$/i.test(f.name)) loadNpz(f); else loadStl(f);
   });
-  for (const id of ['oUp', 'oRot', 'oMode', 'oScale', 'oSizeMm', 'oMargin', 'oPos']) $(id).addEventListener('change', () => { sizeFields(); replace(); });
-  for (const id of ['oFilter', 'oSmooth', 'oNorm', 'oNormC', 'oGain', 'oAngles']) $(id).addEventListener('change', () => { sizeFields(); renderPatInfo(); });
+  for (const id of ['oUp', 'oRot', 'oMode', 'oScale', 'oSizeMm', 'oMargin', 'oPos']) $(id).addEventListener('change', () => { sizeFields(); replace(); if (id === 'oPos') checkSinoGeom(); });
+  for (const id of ['oFilter', 'oSmooth', 'oNorm', 'oNormC', 'oGain', 'oAngles']) $(id).addEventListener('change', () => { sizeFields(); renderPatInfo(); renderPrintReady(); });
   let round = null;      // solid-round test of the current voxel grid
   let sinoVox = null;    // voxel grid the current sinogram was made from (for the dose check)
   function renderDose() {
@@ -1351,18 +1375,56 @@ function runControl() {
       else parts.push(`<span class="err">Binary mask refused: this part has a hole or a non-round section (row ${round.worst ? round.worst.row : '?'}). A binary mask would print its side shadow as a solid. Use the ramp filter.</span>`);
     } else if (f === 'none') parts.push('<span class="warn">"none" sends plain projections: for testing only. Holes and gaps close (a tube\'s bore gets ~80 % of the wall dose).</span>');
     else if (round && round.ok) parts.push('This part is solid and round: the binary mask is also an option and uses more light.');
-    if (sino && sinoInfo && sinoInfo.settingsKey && sinoInfo.name === stlName && sinoInfo.settingsKey !== JSON.stringify(sliceSettings())) parts.push('<span class="warn">Pattern settings changed since slicing: press Slice again to apply them.</span>');
+const bad = sliceProblem(); if (bad) parts.push(`<span class="err">${bad}</span>`);
+    if (sino && vox && staleWhy()) parts.push('<span class="warn">Changed since the last slice: press Slice again before printing.</span>');
     $('patInfo').innerHTML = parts.join(' ');
-    $('btnSlice').disabled = !vox || (f === 'binary' && !(round && round.ok));
+    $('btnSlice').disabled = !canSlice();
   }
+  const canSlice = () => !!vox && !partDirty && !running && !slicing && !sliceProblem() && !($('oFilter').value === 'binary' && !(round && round.ok));
+  const num = id => $(id).value.trim() === '' ? NaN : +$(id).value;
+  function sliceProblem() {
+    const a = num('oAngles'), g = num('oGain'), c = num('oNormC');
+    if (!(Number.isInteger(a) && a >= 8 && a <= 2880)) return 'Angles (Advanced…) must be a whole number from 8 to 2880.';
+    if (!(g >= 0.05 && g <= 1)) return 'Max gray (Advanced…) must be from 0.05 to 1.';
+    if ($('oNorm').value === 'fc' && !(c >= 0.05 && c <= 1)) return 'Custom brightness (Advanced…) must be from 0.05 to 1.';
+    return '';
+  }
+  // What the part looks like now. A sinogram may only be printed while this is what it was sliced from.
+  const shapeKey = () => placed ? JSON.stringify([stlSeq, $('oUp').value, +$('oRot').value, +placed.scale.toPrecision(7)]) : stl ? 'invalid' : null;
+  function staleWhy() {
+    if (!sino) return '';
+    const mm = sinoMismatch(), imp = sinoInfo && sinoInfo.imported;
+    if (mm) return imp ? `this sinogram file was made for another setup (${mm})` : `the vial geometry changed (${mm})`;
+    if (partDirty) return 'the part is being updated';
+    if (shapeKey() !== sinoKey) return imp ? 'the part was changed after the sinogram file was loaded' : 'the part, its size or its orientation changed';
+    if (imp) return '';
+    if (objTopRow(geom(), sino.nz) !== sinoGeom.top) return 'its vertical position changed';
+    if (sinoInfo.settingsKey !== JSON.stringify(sliceSettings())) return 'the pattern settings changed';
+    return '';
+  }
+  const describeSino = () => { $('willPrint').innerHTML = `Will print: the loaded sinogram <b>${escH(sinoInfo.imported)}</b>, <b>${(sino.nu * sinoGeom.dx).toFixed(2)} mm wide × ${(sino.nz * sinoGeom.dz).toFixed(2)} mm tall</b> (frame size, dark edges included)`; };
 
   function replace() {
-    if (!stl) return;
-    const g = geom();
+    clearTimeout(partTimer); partDirty = false;
+    if (!stl) { renderPrintReady(); return; }
+    const g = geom(), mode = $('oMode').value;
+    placedGeom = [g.key, g.w, g.top, g.bot, g.D].join();
+    const fail = (t) => { partErr = t; vox = placed = round = null; $('willPrint').innerHTML = `<span class="err">${t}</span>`; $('objInfo').textContent = stlName; renderPatInfo(); renderPrintReady(); };
+    if (!geomOk()) return fail('The vial geometry (Calibrate tab) has an empty or impossible value.');
+    if (['height', 'width'].includes(mode) && !(num('oSizeMm') > 0)) return fail('Size must be a number above 0 mm.');
+    if (mode === 'scale' && !(num('oScale') > 0)) return fail('Scale factor must be above 0.');
+    if (!(+$('oMargin').value >= 0 && +$('oMargin').value < g.D / 2)) return fail('Wall margin (Advanced…) must be 0 or more, and less than half the vial.');
     placed = VamSlicer.place(stl.tris, {
-      up: $('oUp').value, rotDeg: +$('oRot').value, mode: $('oMode').value, scale: +$('oScale').value, sizeMm: +$('oSizeMm').value, fill: 1,
+      up: $('oUp').value, rotDeg: +$('oRot').value, mode, scale: mode === 'scale' ? +$('oScale').value : 1, sizeMm: +$('oSizeMm').value, fill: 1,
       vialDiameterMm: g.D, marginMm: +$('oMargin').value, maxHeightMm: g.heightMm,
     });
+    if (!(placed.scale > 0) || !Number.isFinite(placed.scale)) return fail('This part is flat or empty: it has no size along the up axis.');
+    if (placed.radiusMm > g.D / 2 + 1e-6 || placed.heightMm > g.heightMm + g.dz / 2) {
+      const k = Math.min((g.D / 2 - +$('oMargin').value) / placed.radiusMm, g.heightMm / placed.heightMm), dn = v => (Math.floor(v * 100) / 100).toFixed(2);
+      return fail(`The part does not fit: it would be ${(2 * placed.radiusMm).toFixed(2)} mm wide × ${placed.heightMm.toFixed(2)} mm tall, and the vial allows ${g.D.toFixed(2)} × ${g.heightMm.toFixed(2)} mm. ` +
+        `Largest that fits: ${mode === 'width' ? `width ${dn(+$('oSizeMm').value * k)} mm` : mode === 'scale' ? `scale ${dn(placed.scale * k)}` : `height ${dn(placed.heightMm * k)} mm`}, or choose "fill the vial".`);
+    }
+    partErr = '';
     // voxel grid: odd width spanning the vial; rows at the projector row pitch
     let nxy = Math.ceil(g.D / g.dx) + 2; if (nxy % 2 === 0) nxy++;
     const nz = Math.max(1, Math.round(placed.heightMm / g.dz));   // every row centre lies inside [0, H]
@@ -1377,8 +1439,10 @@ function runControl() {
     $('willPrint').innerHTML = `Will print: <b>${(2 * placed.radiusMm).toFixed(2)} mm wide × ${placed.heightMm.toFixed(2)} mm tall</b>, STL axis <b>${$('oUp').value}</b> pointing up ` +
       `(check the side view below)` +
       (widthFrac > WIDTH_WARN ? `<br><span class="warn">Part is ${(100 * widthFrac).toFixed(0)} % of the vial's inner width. Above ~${100 * WIDTH_WARN} % the resin between part and glass gets almost the same light as the part, ` +
-        `so it can fuse to the vial. Aim for ≤ ${(WIDTH_WARN * g.D).toFixed(1)} mm wide.</span>` : '');
-    renderPatInfo();
+        `so it can fuse to the vial. Aim for ≤ ${(WIDTH_WARN * g.D).toFixed(1)} mm wide.</span>` : '') +
+      (mode === 'auto' && placed.scale < 0.9999 ? `<br><span class="warn">The real size does not fit: shrunk to ${(100 * placed.scale).toFixed(1)} % of it.</span>` : '');
+    if (sino && sinoInfo && sinoInfo.imported && !staleWhy()) describeSino();
+    renderPatInfo(); renderPrintReady();
     drawPreviews();
   }
   function objTopRow(g, nz) {
@@ -1415,14 +1479,14 @@ function runControl() {
   }
 
   $('btnSlice').addEventListener('click', async () => {
-    if (!vox || running) return;
+    if (partDirty) replace();
+    if (!canSlice()) return;
     const g = geom(), { nxy, nz } = vox;
     const topRow = objTopRow(g, nz);
-    if (topRow + nz - 1 > g.bot || topRow < g.top) msg('warn', 'The object is taller than the printable rows; it will be cut.');
     const ss = sliceSettings();
     if (ss.filter === 'binary' && !(round && round.ok)) return msg('err', 'Binary mask refused: the part is not a solid round body. Use the ramp filter.');
     if (placed.widthFrac > WIDTH_WARN) msg('warn', `Part is ${(100 * placed.widthFrac).toFixed(0)} % of the vial width: it may fuse to the glass.`);
-    $('btnSlice').disabled = true; $('prog').hidden = false;
+    slicing = true; $('prog').hidden = false; renderPatInfo(); renderPrintReady();
     try {
       const s = await VamSlicer.makeSinogram(vox.vol, nxy, nz, {
         nAngles: ss.nAngles, filter: ss.filter, smooth: ss.smooth, halfShift: g.shift, topRow, gain: ss.gain, norm: ss.norm,
@@ -1433,39 +1497,51 @@ function runControl() {
         norm: normDesc(s.norm), normSpec: s.norm, smooth: s.smooth, clipped: s.clippedFrac, predict: s.predict, settingsKey: JSON.stringify(ss),
         up: $('oUp').value, rotDeg: +$('oRot').value, sizeMode: $('oMode').value, sizeMmSet: ['height', 'width'].includes($('oMode').value) ? +$('oSizeMm').value : null,
         widthFrac: placed.widthFrac, meta: null, topRow };
-      sinoVox = { vol: vox.vol, nxy, nz, topRow, shift: g.shift };
+      sinoVox = { vol: vox.vol, nxy, nz, topRow, shift: g.shift }; sinoKey = shapeKey();
       msg('ok', `Sliced ${stlName}: ${s.nA} angles × ${s.nu} × ${s.nz} px in ${(s.ms / 1000).toFixed(1)} s; ${ss.filter}` +
         (ss.filter === 'ramp' ? `, smoothing ${s.smooth > 1 ? s.smooth + ' px' : 'off'}` : '') + `; 255 at ${normDesc(s.norm)}` +
         (s.clippedFrac ? ` (${(100 * s.clippedFrac).toFixed(1)} % of lit pixels clipped)` : '') + '.');
       afterSino();
     } catch (e) { msg('err', 'Slicing failed: ' + e.message, { error: e }); }
-    $('prog').hidden = true; renderPatInfo();
+    slicing = false; $('prog').hidden = true; renderPatInfo(); renderPrintReady();
   });
 
+  function importTop(g) {
+    let t = objTopRow(g, sino.nz); const p = sinoGeom.parity;
+    if (p != null && (t & 1) !== p) t += t + sino.nz <= g.bot ? 1 : t > 0 ? -1 : 1;
+    return t;
+  }
   async function loadNpz(f) {
+    if (locked()) return;
     try {
-      let s = await VamSlicer.importNpz(await readFile(f));
+      let s = await VamSlicer.importNpz(await readFile(f)), resampled = false;
+      if (locked()) return;
+      if (!geomOk()) throw new Error('fill in the vial geometry (Calibrate tab) first');
+      if (s.rescaled) msg('warn', `This file does not come from this page: its brightest pixel (${s.rescaled}) was set to gray 255.`);
       const g = geom();
       if (s.meta.dx_mm) {
         const dx0 = +s.meta.dx_mm, dz0 = +(s.meta.dz_mm || dx0);
         if (Math.abs(dx0 - g.dx) / g.dx > 0.01 || Math.abs(dz0 - g.dz) / g.dz > 0.01) {
-          s = VamSlicer.resample(s, Math.round(s.nu * dx0 / g.dx) | 1, Math.round(s.nz * dz0 / g.dz));
+          s = VamSlicer.resample(s, Math.round(s.nu * dx0 / g.dx) | 1, Math.round(s.nz * dz0 / g.dz)); resampled = true;
           msg('warn', 'Sinogram pixel size differs from the current geometry: resampled (nearest neighbour).');
         }
       } else {
         // Foreign sinogram (e.g. old web UI via vamcal.save_npz): no physical scale. Map its width to 80 % of the vial.
         const nu2 = Math.round(g.w * 0.8) | 1, nz2 = Math.round(s.nz * (nu2 / s.nu) * (g.dx / g.dz));
-        s = VamSlicer.resample(s, nu2, nz2);
+        s = VamSlicer.resample(s, nu2, nz2); resampled = true;
         msg('warn', `Sinogram has no pixel size: its width was mapped to 80 % of the vial (${nu2} columns, ${nz2} rows). Check the size before printing.`);
       }
       sino = s;
-      const topRow = objTopRow(g, s.nz);
-      sinoGeom = { cx: g.cx, top: topRow, key: g.key, dx: g.dx, dz: g.dz, shift: g.shift };
+      // The half-column shift of odd rows is baked into the frames: keep it on odd rows, and refuse a different shift.
+      const own = s.meta.half_shift != null && !resampled, hs = own ? +s.meta.half_shift : g.shift;
+      sinoGeom = { cx: g.cx, top: 0, key: g.key, dx: g.dx, dz: g.dz, shift: hs, parity: own && hs && s.meta.top_row != null ? +s.meta.top_row & 1 : null };
+      sinoGeom.top = importTop(g);
+      if (s.nz > g.bot - g.top + 1) msg('warn', `The sinogram is ${s.nz} rows tall, more than the ${g.bot - g.top + 1} printable rows.`);
       const mj = (k) => { try { return JSON.parse(s.meta[k]); } catch (_) { return s.meta[k]; } };
       sinoInfo = { name: mj('object') || f.name, scale: mj('scale') ?? null, sizeMm: mj('placed_size_mm') || [s.nu * g.dx, null, s.nz * g.dz],
         filter: mj('filter') || 'imported', gain: mj('gain') ?? null, norm: mj('normalize') || 'imported', smooth: mj('smoothing_px') ?? null,
         up: mj('up') ?? null, rotDeg: mj('rot_deg') ?? null, sizeMode: mj('size_mode') ?? null, meta: s.meta, imported: f.name };
-      sinoVox = null;
+      sinoVox = null; sinoKey = shapeKey(); describeSino(); renderPatInfo();
       msg('ok', `Loaded sinogram ${f.name}: ${s.nA} angles × ${s.nu} × ${s.nz}.`);
       afterSino();
     } catch (e) { msg('err', 'npz: ' + e.message, { error: e }); }
@@ -1501,7 +1577,7 @@ function runControl() {
     const x0 = Math.round(sinoGeom.cx - (sino.nu - 1) / 2);
     const copy = sino.frames.slice().buffer;
     sinoPushPending = true;
-    send({ type: 'sino', buf: copy, nA: sino.nA, nu: sino.nu, nz: sino.nz, x0, y0: sinoGeom.top, mirror: $('pMirror').value === '1' }, [copy]);
+    send({ type: 'sino', buf: copy, nA: sino.nA, nu: sino.nu, nz: sino.nz, x0, y0: sinoGeom.top, shift: sinoGeom.shift, mirror: $('pMirror').value === '1' }, [copy]);
   }
   // Pixel pitch, row pitch, target and half-shift must match the geometry the sinogram was made for.
   // (The axis column may move: frames are just re-positioned.)
@@ -1517,7 +1593,10 @@ function runControl() {
   function checkSinoGeom() {
     if (!sino || !sinoGeom) return;
     const mm = sinoMismatch();
-    if (!mm && geom().cx !== sinoGeom.cx) { sinoGeom.cx = geom().cx; pushSinoToOutput(); }
+    if (!mm && !running && geomOk()) {
+      const g = geom(), top = sinoInfo && sinoInfo.imported ? importTop(g) : sinoGeom.top;
+      if (g.cx !== sinoGeom.cx || top !== sinoGeom.top) { sinoGeom.cx = g.cx; sinoGeom.top = top; pushSinoToOutput(); }
+    }
     renderPrintReady();
   }
   $('pMirror').addEventListener('change', () => send({ type: 'mirror', mirror: $('pMirror').value === '1' }));
@@ -1569,15 +1648,15 @@ function runControl() {
     const t2 = document.createElement('canvas'); t2.width = nu; t2.height = nA; t2.getContext('2d').putImageData(im2, 0, 0);
     const y = cs.getContext('2d'); y.imageSmoothingEnabled = false; y.drawImage(t2, 0, 0, cs.width, cs.height);
     y.fillStyle = 'rgba(230,184,90,.6)'; y.fillRect(0, (k + 0.5) / nA * cs.height, cs.width, 1);
-    if (stillShown) send({ type: 'still', k });
+    if (stillShown && !running) send({ type: 'still', k });
   }
   $('sK').addEventListener('input', drawSino); $('sRow').addEventListener('input', drawSino);
-  let stillShown = false, spin = null;
+  let spin = null;
   $('btnStill').addEventListener('click', () => {
-    if (running || !sino) return;
+    if (running || !sino || (!stillShown && !needWindow())) return;
     stillShown = !stillShown; $('btnStill').classList.toggle('on', stillShown);
     $('btnStill').textContent = stillShown ? 'Stop showing frame' : 'Show this frame on the projector';
-    if (stillShown) { geomShown = false; renderGeomBtn(); pushSinoToOutput(); send({ type: 'still', k: +$('sK').value }); } else send({ type: 'black' });
+    if (stillShown) { geomShown = false; renderGeomBtn(); tpOff(); pushSinoToOutput(); send({ type: 'still', k: +$('sK').value }); } else send({ type: 'black' });
   });
   $('btnSpin').addEventListener('click', () => {
     if (spin) { clearInterval(spin); spin = null; $('btnSpin').textContent = 'Animate'; return; }
@@ -1592,46 +1671,76 @@ function runControl() {
       const fps = 60, degPerVsync = v / fps, degPerFrame = 360 / sino.nA;
       $('pInfo').dataset.base = `${(T * v / 360).toFixed(2)} revolutions; ${degPerVsync.toFixed(2)}° per projector frame vs ${degPerFrame.toFixed(2)}° per sinogram angle` +
         (degPerVsync > degPerFrame * 1.5 ? ' (stage faster than the sinogram resolution: angles get skipped)' : '');
-      const mm = sinoMismatch();
-      $('pInfo').innerHTML = mm ? `<span class="err">Geometry changed since slicing (${mm}): slice again before printing.</span>` : $('pInfo').dataset.base;
+      const why = staleWhy(), turns = T * Math.abs(v) / 360, n = Math.max(1, Math.round(turns));
+      const uneven = turns > 0 && Math.abs(turns - n) * 360 > 5 ? `<br><span class="warn">Not a whole number of turns: some sides get one pass more than others${turns > 1 ? ` (about ${Math.round(100 / Math.floor(turns))} % more light)` : ''}. ` +
+        `${n} turn${n > 1 ? 's' : ''} = ${+(n * 360 / Math.abs(v)).toFixed(2)} s at this speed.</span>` : '';
+      $('pInfo').innerHTML = why && !slicing ? `<span class="err">Not ready to print: ${why}. ${sinoInfo && sinoInfo.imported ? 'Load the right file, or slice the part' : 'Press Slice again'}.</span>` : $('pInfo').dataset.base + uneven;
     }
-    $('btnPrint').disabled = running || !sino;
+    $('btnPrint').disabled = running || slicing || !sino;
     $('btnAbort').disabled = !running;
-    for (const id of ['fsPrint', 'fsGeom', 'fsObj', 'fsTp']) $(id).disabled = running;
+    for (const id of ['fsPrint', 'fsGeom', 'fsTp', 'gTarget', 'pDir', 'pMirror', 'pOff', 'pLead']) $(id).disabled = running;
+    for (const id of ['fsObj', 'fStl', 'fNpz', 'oRot', 'oMargin', 'oPos', 'oAngles', 'oSmooth', 'oNormC', 'oGain']) $(id).disabled = running || slicing;
+    $('btnStill').disabled = running || !sino; $('btnSlice').disabled = !canSlice();
     $('btnTp').disabled = running;
   }
   for (const id of ['pT', 'pSpeed']) $(id).addEventListener('input', renderPrintReady);
 
   function readiness() {
-    const errs = [], warns = [];
+    const errs = [], warns = [], stale = staleWhy(), L = num('ledCur');
+    if (stale) errs.push(`${stale}: ${sinoInfo.imported ? 'load the right sinogram, or slice the part' : 'press Slice again'}`);
+    if (!(num('pT') >= 0.5)) errs.push('Exposure time must be at least 0.5 s');
+    if (!(Math.abs(num('pSpeed')) > 0)) errs.push('Speed must not be empty or 0');
+    if (!$('pDry').checked && !(L >= 1 && L <= 255)) errs.push('UV LED intensity must be from 1 to 255');
     if (!linked()) errs.push('projector window not connected');
     else {
       if (!ost.fs) errs.push('projector window not fullscreen');
-      if (ost.dpr !== 1) errs.push('browser zoom is not 100 % (⌘0)');
+      if (ost.dpr !== 1) errs.push('browser zoom is not 100 % (' + VamDiag.zoomKey() + ' in that window)');
       if (outKey() !== sinoGeom.key) errs.push(`projector window is ${ost.W}×${ost.H} but the sinogram was made for ${sinoGeom.key}`);
     }
     if (!stage || !stage.connected) errs.push('stage not connected');
     if (!$('pDry').checked && !(proj && proj.connected)) errs.push('projector USB not connected (needed for the UV LED)');
     if (proj && proj.connected && sinoGeom.key === '912x1140' && proj.mode !== 'pattern') errs.push('projector is not in pattern mode');
     if (proj && proj.connected && sinoGeom.key === '1280x800' && proj.mode !== 'video') errs.push('projector is not in video mode');
-    const mm = sinoMismatch();
-    if (mm) errs.push(`the sinogram does not match the current geometry (${mm}): slice again`);
     return { errs, warns };
   }
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   let abortFlag = false;
+  // Stop the stage; if it is silent, send STOP anyway but don't wait for an answer.
+  async function haltStage() {
+    if (!stage || !stage.connected) return;
+    if (stage.recvMs != null && performance.now() - stage.recvMs > 900) {
+      stage.send('STOP').catch(() => {}); stage.running = false;
+      return 'The stage did not confirm that it stopped: check that it is still.';
+    }
+    try { await stage.stop(); } catch (_) { return 'The stage did not confirm that it stopped: check that it is still.'; }
+  }
+  const stopPrint = (why) => { if (printing && !abortFlag) { stopWhy = why; abortPrint(); } };
   async function abortPrint() {
     abortFlag = true;
+    if (!running) { geomShown = false; renderGeomBtn(); tpOff(); stillOff(); }        // Esc outside a print: everything black
     send({ type: 'abort' });
+    const w = printWait; if (w) setTimeout(() => w.done({ status: 'aborted' }), 600);   // the window may be gone: don't wait for its answer
     try { if (proj && proj.connected) await proj.ledOff(); } catch (_) {}
-    try { if (stage && stage.connected && stage.running) await stage.stop(); } catch (_) {}
+    if (stage && stage.running) await haltStage();
   }
+  // Anything that would leave the UV on with a wrong or frozen picture ends the print. null = all well.
+  function printTrouble(dry, turning) {
+    if (!out || out.closed) return 'the projector window was closed';
+    if (!linked()) return 'the projector window stopped responding';
+    if (outKey() !== sinoGeom.key) return `the projector screen changed to ${outKey()}`;
+    if (!stage.connected) return 'the rotation stage was disconnected';
+    if (stage.recvMs == null || performance.now() - stage.recvMs > 1000) return 'the rotation stage stopped reporting its angle';
+    if (turning && !stage.running) return 'the rotation stage stopped turning';
+    if (!dry && !proj.connected) return 'the projector USB was disconnected: check that the UV is really off';
+    return null;
+  }
+  addEventListener('beforeunload', (e) => { if (running) { e.preventDefault(); e.returnValue = ''; } });
   $('btnAbort').addEventListener('click', abortPrint);
 
   $('btnPrint').addEventListener('click', async () => {
     if (running || !sino) return;
     const rd = readiness();
-    if (rd.errs.length) return msg('err', 'Cannot print: ' + rd.errs.join('; '));
+    if (rd.errs.length) return msg('err', 'Cannot print: ' + rd.errs.join('; ') + '.');
     const T = +$('pT').value, v = +$('pSpeed').value, dry = $('pDry').checked;
     const settings = {
       started: new Date().toISOString(), page: VERSION, object: sinoInfo, note: $('pNote').value,
@@ -1639,7 +1748,9 @@ function runControl() {
       dry, led_setting: dry ? 0 : +$('ledCur').value, mode: proj && proj.mode, geometry: geom(), sinogram: { nA: sino.nA, nu: sino.nu, nz: sino.nz, x0: Math.round(sinoGeom.cx - (sino.nu - 1) / 2), y0: sinoGeom.top },
       stage_fw: stage.info && stage.info.fw, deg_per_step: stage.degPerStep,
     };
-    running = true; abortFlag = false; geomShown = false; renderGeomBtn(); stillShown = false;
+    running = printing = true; abortFlag = false; stopWhy = ''; geomShown = false; renderGeomBtn(); stillOff();
+    const chk = (turning = false) => { const t = printTrouble(dry, turning); if (t) stopPrint(t); if (abortFlag) throw new Error('aborted'); };
+    let turned = false;
     if (tpShown) { tpShown = false; $('btnTp').textContent = 'Show test pattern'; $('btnTp').classList.remove('on'); }
     renderPrintReady();
     let result = null, ledStr = '';
@@ -1649,38 +1760,49 @@ function runControl() {
       send({ type: 'stageReset' });
       pushSinoToOutput();
       send({ type: 'black' });
-      for (const n of [3, 2, 1]) { $('big').textContent = String(n); await sleep(1000); if (abortFlag) throw new Error('aborted during countdown'); }
-      if (!dry) { await proj.ledUv(+$('ledCur').value); ledStr = proj.ledDesc(); }
-      await stage.run(v);
-      await sleep(80);                         // first position reports
+      if (proj && proj.connected) await proj.ledOff();       // dark countdown, and a dry run is really dry
+      for (const n of [3, 2, 1]) { $('big').textContent = String(n); for (let i = 0; i < 10; i++) { chk(); await bg.sleep(100); } }
+      chk();
+      if (!dry) { await proj.ledUv(+$('ledCur').value); ledStr = proj.ledDesc(); chk(); }
+      turned = true; await stage.run(v); chk();
+      await bg.sleep(80); chk(true);           // first position reports
       const t0 = absNow();
       result = await new Promise((resolve) => {
         printWait = {
-          onOn: () => {},
+          on: false, onOn() { this.on = true; },
           done: (m) => resolve(m),
         };
+        const w = printWait;
         send({ type: 'print', Tms: T * 1000, dir: +$('pDir').value, offset: +$('pOff').value, lead: +$('pLead').value, ang0: 0, mirror: $('pMirror').value === '1' });
-        const tick = setInterval(() => {
-          if (!running) return clearInterval(tick);
-          const el = (absNow() - t0) / 1000;
-          $('big').textContent = `${Math.max(0, T - el).toFixed(1)} s`;
-          const a = stage.angleNow();
-          $('runInfo').textContent = `elapsed ${el.toFixed(1)} s · angle ${a != null ? a.toFixed(1) : '—'}° · ${stage.speedDps.toFixed(1)} deg/s`;
-        }, 100);
-        setTimeout(() => resolve({ status: 'timeout (no reply from projector window)' }), T * 1000 + 8000);
+        const tick = async () => {
+          while (running && printWait === w) {
+            const el = (absNow() - t0) / 1000, bad = printTrouble(dry, true);
+            if (bad) stopPrint(bad);
+            $('big').textContent = `${Math.max(0, T - el).toFixed(1)} s`;
+            const a = stage.angleNow();
+            $('runInfo').textContent = `elapsed ${el.toFixed(1)} s · angle ${a != null ? a.toFixed(1) : '—'}° · ${stage.speedDps.toFixed(1)} deg/s`;
+            if (el > T + 5) resolve({ status: 'no reply from the projector window' });
+            await bg.sleep(100);
+          }
+        };
+        tick();
       });
     } catch (e) {
       result = { status: e.message };
     } finally {
       printWait = null;
-      try { if (proj && proj.connected) await proj.ledOff(); } catch (e) { msg('err', 'LED OFF FAILED: ' + e.message + ' — use LEDs off or uv.py off now'); }
-      try { if (stage.running) await stage.stop(); } catch (_) {}
-      running = false; renderPrintReady();
+      try { if (proj && proj.connected) await proj.ledOff(); } catch (e) { msg('err', 'The UV LED could not be switched off: press Off, or switch the projector off now.', { error: e }); }
+      if (turned || stage.running) { const w = await haltStage(); if (w) msg('warn', w); }
+      send({ type: 'black' });
+      running = printing = false; renderPrintReady();
     }
+    if (stopWhy) result.status = 'stopped because ' + stopWhy; else if (abortFlag) result.status = 'aborted';
+    else if (/^the /.test(result.status)) result.status = 'stopped because ' + result.status;
     const ok = result.status === 'ok';
     $('big').textContent = ok ? 'DONE' : 'STOPPED';
-    const revs = result.rec && result.rec.length >= 3 ? (result.rec[result.rec.length - 2] / 360) : NaN;
-    msg(ok ? 'ok' : 'warn', `Print ${result.status}: ${(result.ms / 1000 || 0).toFixed(2)} s, ${result.vsyncs || 0} frames, ${result.frameChanges || 0} angle steps, max frame gap ${(result.maxGapMs || 0).toFixed(1)} ms.`);
+    let revs = NaN;                               // turned while the light was on
+    if (result.rec) { const an = []; for (let i = 1; i < result.rec.length; i += 3) if (Number.isFinite(result.rec[i])) an.push(result.rec[i]); if (an.length) revs = (an[an.length - 1] - an[0]) / 360; }
+    msg(ok ? 'ok' : 'warn', `Print ${ok ? 'done' : result.status}: ${(result.ms / 1000 || 0).toFixed(2)} s, ${result.vsyncs || 0} frames, ${result.frameChanges || 0} angle steps, max frame gap ${(result.maxGapMs || 0).toFixed(1)} ms.`);
     lastDetail = { settings, led: ledStr, result: Object.assign({}, result, { rec: undefined }),
       records_columns: ['t_ms_since_start', 'stage_angle_deg', 'frame_index'], records: result.rec ? Array.from(result.rec) : [] };
     $('btnLastJson').disabled = false;
@@ -1819,7 +1941,7 @@ function runControl() {
     const [W, H] = monDims();
     if (monFull.width !== W || monFull.height !== H) { monFull.width = W; monFull.height = H; monKey = ''; }
     const s = MON.scene, k = monFrameK();
-    const key = JSON.stringify([s.kind, s.gray, s.rect, s.g, k, s.kind === 'print' && !running, W, H, MON.x0, MON.y0, MON.mirror, sino ? sino.nA : 0]);
+    const key = JSON.stringify([s.kind, s.gray, s.rect, s.g, k, s.kind === 'print' && !running, W, H, MON.x0, MON.y0, MON.mirror, MON.n, sino ? sino.nA : 0]);
     const what = { black: 'black', geom: 'alignment pattern', pattern: `gray ${s.gray}${' · ' + (s.name || (s.rect ? 'rectangle' : 'full field'))}`, still: `frame ${k}`, print: running ? `printing · frame ${k ?? '—'}` : 'black' }[s.kind] || s.kind;
     $('monInfo').textContent = `${what} · ${W}×${H}` + (linked() ? '' : ' · window not open');
     if (key === monKey) return false;
@@ -1837,7 +1959,7 @@ function runControl() {
       const { frames, nu, nz } = sino;
       if (!monImg || monImg.width !== nu || monImg.height !== nz) monImg = mctx.createImageData(nu, nz);
       const d32 = new Uint32Array(monImg.data.buffer), off = k * nz * nu;
-      for (let r = 0; r < nz; r++) for (let i = 0; i < nu; i++) { const v = frames[off + r * nu + (MON.mirror ? nu - 1 - i : i)]; d32[r * nu + i] = 0xFF000000 | (v << 16) | (v << 8) | v; }
+      for (let r = 0; r < nz; r++) { const d = (r + (MON.y0 || 0)) & 1 ? Math.round(2 * (MON.shift || 0)) : 0; for (let i = 0; i < nu; i++) { const j = MON.mirror ? nu - 1 - i - d : i, v = j >= 0 && j < nu ? frames[off + r * nu + j] : 0; d32[r * nu + i] = 0xFF000000 | (v << 16) | (v << 8) | v; } }
       mctx.putImageData(monImg, MON.x0 ?? 0, MON.y0 ?? 0);
     }
     const mc = $('mon'), c2 = mc.getContext('2d');

@@ -20,11 +20,11 @@
     on: true, plat: null,
     plugged: { pm: true, proj: true, stage: true },
     fail: { pmNotListed: false, pmDriver: false, pmBusy: false, pmSilent: false, projNotListed: false, projBusy: false, projSilent: false,
-            stageNoPorts: false, stageBusy: false, stageNoFw: false },
+            stageNoPorts: false, stageBusy: false, stageNoFw: false, stageMute: false },
     screen: { w: 912, h: 1140, dpr: 1, fs: true },
     lightFn: null,
   };
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const sleep = ms => window.VamBg ? window.VamBg.sleep(ms) : new Promise(r => setTimeout(r, ms));     // real devices don't slow down with the window
   const domErr = (msg, name) => new DOMException(msg, name);
   const evt = (type, props) => Object.assign(new Event(type), props);
 
@@ -126,11 +126,11 @@
       const read = !!(b[0] & 0x80), len = b[2] | (b[3] << 8), c3 = b[4], c2 = b[5], d = Array.from(b.slice(6, 4 + len));
       if (D.fail.projSilent) return;
       const reply = projCmd(read, c2, c3, d);
-      setTimeout(() => {
+      sleep(3).then(() => {
         if (!this.opened) return;
         const r = new Uint8Array(64); r[0] = read ? 0xC0 : 0x40; r[1] = b[1]; r[2] = reply.length & 255; r[3] = reply.length >> 8; r.set(reply.slice(0, 60), 4);
         this.dispatchEvent(evt('inputreport', { device: this, reportId: 0, data: new DataView(r.buffer) }));
-      }, 3);
+      });
     },
   });
   function inputSig() {
@@ -182,7 +182,7 @@
   port.getInfo = () => ({ usbVendorId: 0x10c4, usbProductId: 0xea60 });
   port.readable = null; port.writable = null;
   const espUs = () => Math.round((performance.now() - fw.boot) * 1000);
-  const emit = (line) => { if (ctrl) { try { ctrl.enqueue(new TextEncoder().encode(line + '\r\n')); } catch (_) {} } };
+  const emit = (line) => { if (ctrl && !D.fail.stageMute) { try { ctrl.enqueue(new TextEncoder().encode(line + '\r\n')); } catch (_) {} } };
   function step() {
     const now = performance.now(), dt = (now - fw.last) / 1000; fw.last = now;
     if (fw.running) {
@@ -196,7 +196,7 @@
   function fwLine(line) {
     fw.heard = performance.now();
     if (D.fail.stageNoFw) return;
-    setTimeout(() => fwCmd(line), 4);                  // serial + USB latency, as on the real board
+    sleep(4).then(() => fwCmd(line));                  // serial + USB latency, as on the real board
   }
   function fwCmd(line) {
     const [cmd, a, b] = line.trim().split(/\s+/);
@@ -224,11 +224,11 @@
       rxBuf += new TextDecoder().decode(chunk);
       let i; while ((i = rxBuf.indexOf('\n')) >= 0) { const l = rxBuf.slice(0, i); rxBuf = rxBuf.slice(i + 1); if (l.trim()) fwLine(l); }
     } });
-    clearInterval(timer); fw.last = performance.now(); timer = setInterval(step, 10);
+    timer = null; fw.last = performance.now(); { const tok = timer = {}, w = window.VamBg ? window.VamBg.sleep : sleep; (async () => { while (timer === tok) { step(); await w(10); } })(); }   // keeps time in a covered window, like the real board
     setTimeout(() => emit('ets Jun  8 2016 00:22:57 rst:0x1 (POWERON_RESET)'), 20);   // boot noise, ignored by stage.js
   };
   port.close = async () => {
-    clearInterval(timer); timer = null; isOpen = false; fw.running = false; fw.dps = 0;
+    timer = null; isOpen = false; fw.running = false; fw.dps = 0;
     try { ctrl && ctrl.close(); } catch (_) {} ctrl = null;
     port.readable = null; port.writable = null;
   };
@@ -253,7 +253,7 @@
       else if (pj.granted) hid.dispatchEvent(evt('connect', { device: projDev }));
     } else if (dev === 'stage') {
       if (!on) {
-        if (isOpen) { clearInterval(timer); timer = null; isOpen = false; try { ctrl && ctrl.error(domErr('The device has been lost.', 'NetworkError')); } catch (_) {} ctrl = null; port.readable = null; port.writable = null; }
+        if (isOpen) { timer = null; isOpen = false; try { ctrl && ctrl.error(domErr('The device has been lost.', 'NetworkError')); } catch (_) {} ctrl = null; port.readable = null; port.writable = null; }
         serial.dispatchEvent(evt('disconnect', { port }));
       } else if (fw.granted) serial.dispatchEvent(evt('connect', { port }));
     }
