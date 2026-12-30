@@ -141,7 +141,6 @@
     <span class="sp"></span>
     <button class="mbtn" id="btnHelpMenu" aria-haspopup="true"><u>H</u>elp</button>
     <button class="mlink" data-dlg="dlgLog">Print log…</button>
-    <a class="mlink" href="print.html" title="The previous pages (Print, Calibration, HoloVAM, Power meter)">Classic pages</a>
   </div>
   <span id="modeSw" hidden><button id="btnSimple">Simple</button><button id="btnFull">Full</button></span>
 
@@ -731,7 +730,7 @@
 <script src="pm100.js?v=1.3"></script>
 <script>
 'use strict';
-const VERSION = 'VAM Controller v0.4';
+const VERSION = 'VAM Controller v0.4.1';
 const IS_OUTPUT = document.documentElement.dataset.view === 'output';
 const absNow = () => performance.timeOrigin + performance.now();
 
@@ -1891,8 +1890,8 @@ const bad = sliceProblem(); if (bad) parts.push(`<span class="err">${bad}</span>
   // ---------------- help ----------------
   const HELP = {
     about: ['VAM Controller', `<p>One page for the whole printer: devices on the left, the job in the middle, what is happening on the right.</p>
-      <p>Chrome or Edge only: Safari cannot talk to USB devices. Only one page or program can hold each device, so close the classic pages first.</p>
-      <p>Settings are shared with the classic Print page (same browser storage), including the vial geometry.</p>`],
+      <p>Chrome or Edge only: Safari cannot talk to USB devices. Only one page or program can hold each device, so close other VAM pages first.</p>
+      <p>Settings, including the vial geometry, are remembered in this browser.</p>`],
     proj: ['Projector', `<p><b>Connect</b> takes the projector's USB (LED control, pattern mode) and switches the LEDs off.
       <b>Open window</b> opens the black output window on the projector screen; click once inside it so it goes fullscreen.</p>
       <p><b>UV LED On/Off</b> with <b>Intensity</b> (dlp.py units, 110 in our tests). PRINT switches the LED on and off by itself.</p>
